@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>VibeCraft</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Crect width='16' height='16' fill='%237a5230'/%3E%3Crect width='16' height='5' fill='%235d9b37'/%3E%3Crect x='2' y='5' width='3' height='2' fill='%235d9b37'/%3E%3Crect x='8' y='5' width='4' height='2' fill='%234c822b'/%3E%3Crect x='13' y='5' width='2' height='1' fill='%235d9b37'/%3E%3Crect x='3' y='9' width='2' height='2' fill='%235c3b20'/%3E%3Crect x='10' y='11' width='3' height='2' fill='%235c3b20'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./styles.css">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,57 +21,187 @@
   </script>
 </head>
 
-<body class="menu-active">
+<body class="menu-active gamemode-creative">
 
+  <!-- ═══════════════════════════════════════════════════════════════
+       🏠  MAIN MENU — Modern Minecraft Java Edition Layout
+       ═══════════════════════════════════════════════════════════════ -->
   <div id="main-menu">
 
-    <div class="title-wrapper">
-      <h1 class="mc-title">VibeCraft</h1>
-      <div class="mc-splash">¡Ahora con nubes volumétricas!</div>
+    <!-- Floating Player Profile Card (top-right) -->
+    <div class="player-profile-card" id="player-profile-card">
+      <div class="profile-avatar-wrap" id="profile-avatar-wrap" title="Haz clic para cambiar tu skin">
+        <canvas id="skin-face-preview" width="32" height="32"></canvas>
+      </div>
+      <div class="profile-info">
+        <span class="profile-label">JUGADOR</span>
+        <input type="text" id="username-input" class="mc-input mc-input--profile" placeholder="Tu Nombre..." maxlength="16" />
+      </div>
     </div>
 
-    <input type="text" id="username-input" class="mc-input" placeholder="Tu Nombre..." maxlength="16" />
+    <div class="title-wrapper">
+      <h1 class="mc-title" data-text="VIBECRAFT">VIBECRAFT</h1>
+      <div class="mc-edition-banner">MINECRAFT EDITION</div>
+      <div class="mc-splash" id="mc-splash">100% Voxel Powered!</div>
+    </div>
 
     <nav class="mc-btn-col">
-      <button id="btn-singleplayer" class="mc-btn">Singleplayer</button>
-      <button id="btn-multiplayer" class="mc-btn">Multiplayer</button>
-      <button id="btn-settings" class="mc-btn mc-btn--disabled" disabled>Settings</button>
-      <button id="btn-upload-skin" class="mc-btn">Cambiar Skin</button>
+      <button id="btn-singleplayer" class="mc-btn mc-btn--main">Singleplayer</button>
+      <button id="btn-multiplayer"  class="mc-btn mc-btn--main">Multiplayer</button>
+      <div class="mc-btn-row">
+        <button id="btn-settings"    class="mc-btn mc-btn--half">Options…</button>
+        <button id="btn-upload-skin" class="mc-btn mc-btn--half">Cambiar Skin</button>
+      </div>
       <input type="file" id="skin-input" accept="image/png" style="display:none;">
     </nav>
 
     <div id="world-manager" style="display:none;">
-      <h2 class="wm-title">Seleccionar Mundo</h2>
+      <div class="wm-header">
+        <h2 class="wm-title">Seleccionar Mundo</h2>
+      </div>
 
-      <div id="worlds-list">
-        </div>
+      <div id="worlds-list"></div>
 
       <div class="wm-actions">
-        <button id="btn-world-new"    class="mc-btn mc-btn--sm">Crear Nuevo</button>
-        <button id="btn-world-import" class="mc-btn mc-btn--sm mc-btn--disabled" disabled>Importar</button>
+        <button id="btn-world-new"    class="mc-btn mc-btn--sm mc-btn--primary">Crear Nuevo</button>
+        <button id="btn-world-import" class="mc-btn mc-btn--sm">Importar</button>
         <button id="btn-world-back"   class="mc-btn mc-btn--sm">Volver</button>
       </div>
     </div>
 
-    <p class="mc-version">VibeCraft Alpha · Three.js r158</p>
+    <footer class="mc-footer">
+      <span class="mc-version" id="mc-version-left">VibeCraft 1.0 · Shaders ON</span>
+      <span class="mc-version mc-version--right">Three.js r158 · WebGL Edition</span>
+    </footer>
   </div>
 
+  <!-- ═══════════════════════════════════════════════════════════════
+       🌍  CREATE NEW WORLD MODAL
+       ═══════════════════════════════════════════════════════════════ -->
+  <div id="create-world-modal" class="mc-modal" style="display:none;">
+    <div class="mc-modal__panel">
+      <div class="mc-modal__header">
+        <h2 class="mc-modal__title">Crear Nuevo Mundo</h2>
+      </div>
+
+      <div class="mc-field">
+        <label class="mc-field__label" for="new-world-name">Nombre del Mundo</label>
+        <input type="text" id="new-world-name" class="mc-input mc-input--full" value="Nuevo Mundo" maxlength="32" placeholder="Mi Mundo" />
+      </div>
+
+      <div class="mc-field">
+        <label class="mc-field__label">Modo de Juego</label>
+        <div class="mc-gm-row" id="new-world-gamemode" data-gamemode="survival">
+          <button type="button" class="mc-btn mc-btn--sm mc-gm-btn active" data-gm="survival">Survival</button>
+          <button type="button" class="mc-btn mc-btn--sm mc-gm-btn"        data-gm="creative">Creative</button>
+        </div>
+        <div class="mc-field__hint" id="new-world-gm-hint">Recolecta recursos, craftea, cuida tu salud y hambre.</div>
+      </div>
+
+      <div class="mc-field">
+        <label class="mc-field__label" for="new-world-seed">Semilla (Opcional)</label>
+        <input type="text" id="new-world-seed" class="mc-input mc-input--full" maxlength="32" placeholder="Dejar vacío para aleatoria" />
+      </div>
+
+      <div class="mc-modal__actions">
+        <button id="btn-create-world-confirm" class="mc-btn mc-btn--sm mc-btn--primary">Crear Mundo</button>
+        <button id="btn-create-world-cancel"  class="mc-btn mc-btn--sm">Cancelar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       ⚙️  OPTIONS MODAL (accessible from Main Menu & Pause Menu)
+       ═══════════════════════════════════════════════════════════════ -->
+  <div id="options-modal" class="mc-modal" style="display:none;">
+    <div class="mc-modal__panel mc-modal__panel--wide">
+      <div class="mc-modal__header">
+        <h2 class="mc-modal__title">Opciones</h2>
+      </div>
+
+      <div class="options-grid">
+        <div class="opt-item">
+          <div class="opt-header">
+            <label for="opt-render-distance">Render Distance</label>
+            <span id="opt-render-distance-val">5 chunks</span>
+          </div>
+          <input type="range" id="opt-render-distance" class="mc-slider" min="2" max="12" step="1" value="5" />
+        </div>
+
+        <div class="opt-item">
+          <div class="opt-header">
+            <label for="opt-fov">FOV</label>
+            <span id="opt-fov-val">75°</span>
+          </div>
+          <input type="range" id="opt-fov" class="mc-slider" min="60" max="110" step="1" value="75" />
+        </div>
+
+        <div class="opt-item">
+          <div class="opt-header">
+            <label for="opt-sensitivity">Sensibilidad</label>
+            <span id="opt-sensitivity-val">1.0×</span>
+          </div>
+          <input type="range" id="opt-sensitivity" class="mc-slider" min="0.2" max="2.0" step="0.1" value="1.0" />
+        </div>
+
+        <div class="opt-item">
+          <div class="opt-header">
+            <label for="opt-volume">Volumen</label>
+            <span id="opt-volume-val">100%</span>
+          </div>
+          <input type="range" id="opt-volume" class="mc-slider" min="0" max="100" step="5" value="100" />
+        </div>
+
+        <div class="opt-item opt-item--full">
+          <button type="button" id="opt-shaders" class="mc-btn mc-btn--opt mc-btn--shader-on" title="Agua, Viento y Cielo GLSL">Shaders (Agua, Viento, Cielo GLSL): ON</button>
+        </div>
+
+        <div class="opt-item">
+          <button type="button" id="opt-shadows" class="mc-btn mc-btn--opt">Sombras: ON</button>
+        </div>
+
+        <div class="opt-item">
+          <button type="button" id="opt-gamemode" class="mc-btn mc-btn--opt">Modo: Creative</button>
+        </div>
+      </div>
+
+      <div class="mc-modal__actions">
+        <button id="btn-options-done" class="mc-btn mc-btn--sm">Hecho</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       🎯  IN-GAME SCREEN OVERLAYS & CROSSHAIR
+       ═══════════════════════════════════════════════════════════════ -->
+  <div id="underwater-overlay"></div>
+  <div id="damage-overlay"></div>
   <div id="crosshair"></div>
 
-  <div id="hud">
-    X: <span id="hx">0.0</span>
-    Y: <span id="hy">0.0</span>
-    Z: <span id="hz">0.0</span>
-    &nbsp;|&nbsp; Bloques: <span id="hb">0</span>
+  <!-- ═══════════════════════════════════════════════════════════════
+       📊  F3 DEBUG SCREEN (hidden by default; toggle with F3 or F2)
+       ═══════════════════════════════════════════════════════════════ -->
+  <div id="debug-overlay" style="display:none;">
+    <div class="dbg-col dbg-col--left">
+      <div class="dbg-line">VibeCraft 1.0 (Three.js r158)</div>
+      <div class="dbg-line">FPS: <span id="dbg-fps">60</span></div>
+      <div class="dbg-line">XYZ: <span id="hx">0.0</span> / <span id="hy">0.0</span> / <span id="hz">0.0</span></div>
+      <div class="dbg-line">Chunk: <span id="dbg-chunk">0, 0</span></div>
+      <div class="dbg-line">Facing: <span id="dbg-facing">North (-Z)</span></div>
+      <div class="dbg-line">Biome: <span id="dbg-biome">plains</span></div>
+      <div class="dbg-line">Gamemode: <span id="dbg-gamemode">Creative</span></div>
+    </div>
+    <div class="dbg-col dbg-col--right">
+      <div class="dbg-line">Loaded Blocks: <span id="hb">0</span></div>
+      <div class="dbg-line">Target: <span id="bi">—</span></div>
+      <div class="dbg-line">Time: <span id="dbg-time">Dawn (0.00)</span></div>
+      <div class="dbg-line">VY: <span id="svy">0.00</span> &nbsp;|&nbsp; Ground: <span id="sg">—</span></div>
+    </div>
   </div>
 
-  <div id="block-info">
-    <div class="label">Bloque apuntado</div>
-    <div class="value" id="bi">—</div>
-  </div>
-
+  <!-- Dev Tools: tucked away during normal gameplay; visible in F3 Debug or Pause Menu -->
   <div id="dev-tools">
-    <div class="dev-label">⚙ Dev Tools</div>
+    <div class="dev-label">⚙ Tiempo</div>
     <div class="dev-row">
       <button class="dev-btn" data-phase="dawn"    >🌅 Alba</button>
       <button class="dev-btn" data-phase="noon"    >☀ Día</button>
@@ -79,47 +210,109 @@
     </div>
   </div>
 
-  <div id="state">
-    VY: <span id="svy">0.00</span> &nbsp; Suelo: <span id="sg">—</span>
-  </div>
-
+  <!-- ═══════════════════════════════════════════════════════════════
+       ⏸️  PAUSE OVERLAY
+       ═══════════════════════════════════════════════════════════════ -->
   <div id="overlay">
     <h1>Menú del Juego</h1>
     <div class="mc-btn-col">
       <button id="btn-resume"  class="mc-btn">Volver al juego</button>
-      <button id="btn-options" class="mc-btn mc-btn--disabled" disabled>Opciones…</button>
+      <button id="btn-options" class="mc-btn">Opciones…</button>
       <button id="btn-quit"    class="mc-btn">Guardar y salir al menú principal</button>
     </div>
   </div>
 
-  <div id="hotbar"></div>
-
-  <div id="chat-container" style="display: flex; position: absolute; bottom: 20px; left: 20px; z-index: 1000; flex-direction: column; gap: 5px; width: 400px; pointer-events: none;">
-    <div id="chat-messages" style="max-height: 200px; overflow-y: auto; color: white; text-shadow: 1px 1px 0 #000; font-family: 'Courier New', monospace; font-size: 14px; pointer-events: auto;"></div>
-    <input type="text" id="chat-input" placeholder="Escribe un mensaje..." maxlength="64" style="display: none; padding: 5px; font-family: 'Courier New', monospace; background: rgba(0,0,0,0.6); color: white; border: 1px solid #555; outline: none; pointer-events: auto;" />
+  <!-- ═══════════════════════════════════════════════════════════════
+       💀  DEATH SCREEN
+       ═══════════════════════════════════════════════════════════════ -->
+  <div id="death-screen" style="display:none;">
+    <h1 class="death-title">You Died!</h1>
+    <p class="death-score" id="death-score">Score: 0</p>
+    <div class="mc-btn-col">
+      <button id="btn-respawn"     class="mc-btn">Respawn</button>
+      <button id="btn-death-title" class="mc-btn">Title Screen</button>
+    </div>
   </div>
 
   <!-- ═══════════════════════════════════════════════════════════════
-       🎒  INVENTORY OVERLAY — Creative Mode Inventory
-       Estructura:
-         • #inventory-overlay  → fondo oscuro semitransparente (z: 600)
-         • #inventory-panel    → panel central estilo MC (gris #c6c6c6)
-           ├─ .inv-panel-title   → título "Inventario Creativo"
-           ├─ .inv-section-label → "Catálogo de Bloques"
-           ├─ #creative-catalog  → grid scrollable, read-only, todos los MATERIALS
-           ├─ .inv-section-label → "Inventario"
-           ├─ #inv-main-grid     → 9×3 = slots 9..35 (inventario interno)
-           ├─ .inv-sep           → separador visual entre inventario y hotbar
-           └─ #inv-hotbar-grid   → 9×1 = slots 0..8 (refleja el hotbar del HUD)
-       Todos los slots .inv-slot se generan y gestionan desde ui.js.
+       ❤️  SURVIVAL STATUS BARS & HELD ITEM NAME + HOTBAR
+       ═══════════════════════════════════════════════════════════════ -->
+  <div id="hud-bottom">
+    <div id="held-item-name"></div>
+
+    <div id="status-bars">
+      <div id="oxygen-bar" style="display:none;"></div>
+      <div class="status-bars-row">
+        <div id="hearts-bar"></div>
+        <div id="hunger-bar"></div>
+      </div>
+      <div id="xp-bar-wrap">
+        <div id="xp-level">0</div>
+        <div id="xp-bar"><div id="xp-bar-fill"></div></div>
+      </div>
+    </div>
+
+    <div id="hotbar"></div>
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       💬  CHAT
+       ═══════════════════════════════════════════════════════════════ -->
+  <div id="chat-container">
+    <div id="chat-messages"></div>
+    <input type="text" id="chat-input" placeholder="Escribe un mensaje o /comando..." maxlength="96" style="display:none;" />
+  </div>
+
+  <!-- ═══════════════════════════════════════════════════════════════
+       🎒  INVENTORY & CRAFTING OVERLAY
+       Supports: Creative Catalog (search + tabs), Survival 2x2 Crafting,
+                 and 3x3 Crafting Table modal.
        ═══════════════════════════════════════════════════════════════ -->
   <div id="inventory-overlay">
     <div id="inventory-panel">
 
-      <div class="inv-panel-title">Inventario Creativo</div>
+      <div class="inv-panel-header">
+        <div class="inv-panel-title" id="inv-panel-title">Inventario Creativo</div>
+        <button type="button" id="btn-inv-close" class="inv-close-btn" title="Cerrar (E / Esc)">✕</button>
+      </div>
 
-      <div class="inv-section-label">Catálogo de Bloques</div>
-      <div id="creative-catalog"></div>
+      <!-- CREATIVE SECTION -->
+      <div id="creative-section">
+        <div class="creative-toolbar">
+          <div id="creative-tabs" class="creative-tabs">
+            <button type="button" class="inv-tab active" data-cat="all">Todos</button>
+            <button type="button" class="inv-tab" data-cat="building">Construcción</button>
+            <button type="button" class="inv-tab" data-cat="nature">Naturaleza</button>
+            <button type="button" class="inv-tab" data-cat="ores">Minerales</button>
+            <button type="button" class="inv-tab" data-cat="functional">Funcional</button>
+            <button type="button" class="inv-tab" data-cat="decor">Decoración</button>
+          </div>
+          <input type="text" id="catalog-search" class="inv-search" placeholder="Buscar bloque…" />
+        </div>
+        <div id="creative-catalog"></div>
+      </div>
+
+      <!-- SURVIVAL 2x2 CRAFTING SECTION -->
+      <div id="survival-crafting-section" style="display:none;">
+        <div class="inv-section-label">Fabricación (2×2)</div>
+        <div class="crafting-area">
+          <div id="craft-grid-2x2" class="craft-grid craft-grid--2x2"></div>
+          <div class="craft-arrow">➔</div>
+          <div id="craft-output-2x2" class="inv-slot inv-slot--output" title="Resultado"></div>
+          <div class="craft-hints" id="craft-hints-2x2"></div>
+        </div>
+      </div>
+
+      <!-- 3x3 CRAFTING TABLE SECTION -->
+      <div id="crafting-table-section" style="display:none;">
+        <div class="inv-section-label">Mesa de Crafteo (3×3)</div>
+        <div class="crafting-area">
+          <div id="craft-grid-3x3" class="craft-grid craft-grid--3x3"></div>
+          <div class="craft-arrow">➔</div>
+          <div id="craft-output-3x3" class="inv-slot inv-slot--output" title="Resultado"></div>
+          <div class="craft-hints" id="craft-hints-3x3"></div>
+        </div>
+      </div>
 
       <div class="inv-section-label">Inventario</div>
       <div id="inv-main-grid"></div>
@@ -131,13 +324,7 @@
     </div>
   </div>
 
-  <!-- ═══════════════════════════════════════════════════════════════
-       🖱️  CURSOR ITEM — El bloque "pegado" al ratón durante el drag.
-       • position: fixed  → se posiciona en coordenadas de viewport
-       • pointer-events: none → los clics pasan a través hacia los slots
-       • z-index: 1000    → siempre encima de todo, incluyendo el panel
-       Su contenido (un <canvas>) se inyecta y actualiza desde ui.js.
-       ═══════════════════════════════════════════════════════════════ -->
+  <!-- 🖱️ CURSOR ITEM (floating item during drag) -->
   <div id="cursor-item"></div>
 
   <script type="module" src="./src/main.js"></script>

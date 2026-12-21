@@ -62,14 +62,21 @@
 // ═══════════════════════════════════════════════════════════════
 
 import * as THREE from 'three';
-import { addBlock, removeBlock, buildChunkMesh, setNoiseSeed, MATERIALS } from './world.js';
+import { addBlock, removeBlock, setNoiseSeed, MATERIALS } from './world.js';
 import { createPlayerModel } from './SkinModel.js';
 import { addChatMessage, getCurrentBlockType } from './ui.js';
 
 // ── Configuración ────────────────────────────────────────────────
-const SERVER_URL    = 'http://localhost:3000';
+const SERVER_URL = (
+  typeof window !== 'undefined' &&
+  window.location &&
+  window.location.protocol !== 'file:' &&
+  window.location.origin &&
+  window.location.origin !== 'null'
+)
+  ? window.location.origin
+  : 'http://localhost:3000';
 const SEND_INTERVAL = 100;   // ms entre paquetes playerUpdate (~10 Hz)
-const LERP_FACTOR   = 0.2;   // factor de interpolación por frame
 
 // ── Dead-band de sincronización de tiempo ───────────────────────
 //  Si la diferencia wrap-aware entre el dayT del servidor y el del cliente
@@ -80,10 +87,11 @@ const LERP_FACTOR   = 0.2;   // factor de interpolación por frame
 const TIME_SNAP_THRESHOLD = 0.05;
 
 // ── Estado del módulo ────────────────────────────────────────────
-let _socket      = null;
-let _scene       = null;
-let _myId        = null;
-let _sendTimer   = 0;
+let _socket             = null;
+let _scene              = null;
+let _myId               = null;
+let _sendTimer          = 0;
+let _pendingWorldDeltas = [];
 
 // ── Referencia al Environment para sincronización de tiempo ──────
 //  Se asigna cuando main.js llama initMultiplayer(scene, environment).
@@ -234,12 +242,85 @@ function _disposeGroup(group) {
 //    timeUpdate (con dead-band). Puede ser null en tests.
 // ═══════════════════════════════════════════════════════════════
 
+function _normalizeWorldDeltas(rawDeltas) {
+  if (!Array.isArray(rawDeltas)) return [];
+  const out = [];
+  for (const row of rawDeltas) {
+    if (Array.isArray(row)) {
+      if (row.length < 4) continue;
+      const [action, x, y, z, type, n] = row;
+      if (
+        typeof x !== 'number' || !Number.isFinite(x) ||
+        typeof y !== 'number' || !Number.isFinite(y) ||
+        typeof z !== 'number' || !Number.isFinite(z)
+      ) continue;
+      const normal = Array.isArray(n) && n.length === 3
+        ? { x: n[0], y: n[1], z: n[2] }
+        : null;
+      out.push({
+        x,
+        y,
+        z,
+        type: action === 'remove' ? null : (type ?? 'grass'),
+        normal,
+      });
+    } else if (row && typeof row === 'object') {
+      const x = Number(row.x), y = Number(row.y), z = Number(row.z);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const type = row.action === 'remove' ? null : (row.type ?? null);
+      const normal = row.normal && typeof row.normal === 'object'
+        ? { x: Number(row.normal.x), y: Number(row.normal.y), z: Number(row.normal.z) }
+        : null;
+      out.push({ x, y, z, type, normal });
+    }
+  }
+  return out;
+}
+
+export function disconnectMultiplayer() {
+  if (_socket) {
+    _socket.removeAllListeners();
+    _socket.disconnect();
+    _socket = null;
+  }
+
+  for (const entry of otherPlayers.values()) {
+    if (_scene && entry.group) {
+      _scene.remove(entry.group);
+    }
+    if (entry.group) {
+      _disposeGroup(entry.group);
+    }
+  }
+  otherPlayers.clear();
+
+  _myId = null;
+  _environment = null;
+  _pendingWorldDeltas = [];
+  _sendTimer = 0;
+}
+
+export function isMultiplayerConnected() {
+  return Boolean(_socket?.connected);
+}
+
+export function getPendingWorldDeltas() {
+  return _pendingWorldDeltas;
+}
+
 export function initMultiplayer(scene, environment = null) {
+  // Limpiar cualquier sesión previa para evitar sockets/mallas duplicados
+  if (_socket || otherPlayers.size > 0) {
+    disconnectMultiplayer();
+  }
+
   _scene       = scene;
   _environment = environment;
 
   return new Promise((resolve, reject) => {
-    import('http://localhost:3000/socket.io/socket.io.esm.min.js')
+    let settled = false;
+
+    import(`${SERVER_URL}/socket.io/socket.io.esm.min.js`)
       .then(({ io }) => {
         _socket = io(SERVER_URL, {
           reconnectionAttempts: 5,
@@ -264,17 +345,22 @@ export function initMultiplayer(scene, environment = null) {
         // pueda capturarlo con try/catch y mostrar un error al jugador.
         _socket.on('connect_error', (err) => {
           console.warn('[VibeCraft MP] No se pudo conectar al servidor:', err.message);
-          reject(err);
+          if (!settled) {
+            settled = true;
+            disconnectMultiplayer();
+            reject(err);
+          }
         });
 
         // ── worldInit: recibir semilla + dayT + snapshot completo ─────
-        //  Payload: { seed, dayT, players }
-        //    seed    — semilla de Simplex Noise para generación de terreno.
-        //    dayT    — progreso actual del ciclo de día/noche [0, 1).
-        //              Siempre se hace snap en worldInit (sincronización inicial),
-        //              independientemente del dead-band, porque el cliente acaba
-        //              de arrancar y su reloj parte de 0.
-        //    players — snapshot completo de jugadores conectados.
+        //  Payload: { seed, dayT, players, worldDelta }
+        //    seed       — semilla de Simplex Noise para generación de terreno.
+        //    dayT       — progreso actual del ciclo de día/noche [0, 1).
+        //    players    — snapshot completo de jugadores conectados.
+        //    worldDelta — deltas compactos deduplicados; se normalizan a
+        //                 { x, y, z, type, normal } (compatible con
+        //                 world.js applyWorldDeltas) y se devuelven en la
+        //                 Promise para que main.js los aplique tras resetChunks().
         _socket.on('worldInit', ({ seed, dayT, players, worldDelta }) => {
           try {
             setNoiseSeed(seed);
@@ -287,37 +373,25 @@ export function initMultiplayer(scene, environment = null) {
               console.info(`[VibeCraft MP] Reloj sincronizado (worldInit): dayT=${dayT.toFixed(4)}`);
             }
 
-            // Aplicar delta histórico del mundo (compacto, sin enviar aire).
-            if (Array.isArray(worldDelta) && worldDelta.length > 0) {
-              const CS = 16;
-              const dirty = new Set();
-              for (const row of worldDelta) {
-                if (!Array.isArray(row) || row.length < 4) continue;
-                const [action, x, y, z, type, n] = row;
-                if (typeof x !== 'number' || typeof y !== 'number' || typeof z !== 'number') continue;
-                if (action === 'add') {
-                  const normal = Array.isArray(n) && n.length === 3
-                    ? { x: n[0], y: n[1], z: n[2] }
-                    : null;
-                  addBlock(x, y, z, type ?? 'grass', normal, { rebuild: false });
-                } else if (action === 'remove') {
-                  removeBlock(x, y, z, { rebuild: false });
-                }
-                dirty.add(`${Math.floor(x / CS)},${Math.floor(z / CS)}`);
-              }
-              for (const key of dirty) {
-                const [cx, cz] = key.split(',').map(Number);
-                buildChunkMesh(cx, cz);
-              }
+            // Normalizar y almacenar deltas pendientes para aplicar tras resetChunks()
+            _pendingWorldDeltas = _normalizeWorldDeltas(worldDelta);
+
+            if (Array.isArray(players)) {
+              players.forEach(data => {
+                if (data.id !== _myId) _upsertPlayer(data);
+              });
             }
 
-            players.forEach(data => {
-              if (data.id !== _myId) _upsertPlayer(data);
-            });
-            resolve(seed);
+            if (!settled) {
+              settled = true;
+              resolve({ seed, dayT, worldDelta: _pendingWorldDeltas });
+            }
           } catch (err) {
             console.error('[VibeCraft MP] Error procesando worldInit:', err);
-            reject(err);
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
           }
         });
 
@@ -383,19 +457,16 @@ export function initMultiplayer(scene, environment = null) {
         });
 
         // ── Sincronización de bloques ─────────────────────────────────
-        //  Aplica el delta recibido en el blockMap local y reconstruye
-        //  la malla del chunk afectado.
+        //  Aplica el delta recibido en el blockMap local y deja que
+        //  addBlock/removeBlock ({ rebuild: true }) reconstruya el chunk
+        //  afectado y cualquier chunk vecino si está en el borde.
         _socket.on('blockUpdate', (data) => {
-          const CS = 16;  // CONFIG.CHUNK_SIZE — inline para evitar import circular
+          if (!data || typeof data !== 'object') return;
           if (data.action === 'add') {
-            addBlock(data.x, data.y, data.z, data.type, data.normal ?? null, { rebuild: false });
+            addBlock(data.x, data.y, data.z, data.type, data.normal ?? null, { rebuild: true });
           } else if (data.action === 'remove') {
-            removeBlock(data.x, data.y, data.z, { rebuild: false });
+            removeBlock(data.x, data.y, data.z, { rebuild: true });
           }
-          buildChunkMesh(
-            Math.floor(data.x / CS),
-            Math.floor(data.z / CS),
-          );
         });
 
         // ── Acción de punch remoto ────────────────────────────────────
@@ -455,7 +526,7 @@ export function initMultiplayer(scene, environment = null) {
         _socket.on('playerLeft', ({ id }) => {
           const entry = otherPlayers.get(id);
           if (entry) {
-            _scene.remove(entry.group);
+            if (_scene) _scene.remove(entry.group);
             _disposeGroup(entry.group);
             otherPlayers.delete(id);
             console.info(`[VibeCraft MP] Jugador ${id} se ha ido.`);
@@ -475,7 +546,10 @@ export function initMultiplayer(scene, environment = null) {
       })
       .catch((err) => {
         console.info('[VibeCraft MP] Servidor no disponible. Modo single player.');
-        reject(err);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
       });
   });
 }
@@ -751,8 +825,14 @@ const normalizeAngle = (a) => ((a % TAU) + 1.5 * TAU) % TAU - Math.PI;
 //    lo que produce el movimiento independiente característico de MC.
 // ═══════════════════════════════════════════════════════════════
 
-export function updateOtherPlayers() {
-  const MAX_NECK = Math.PI / 4;   // 45° — límite de tensión del cuello
+export function updateOtherPlayers(dt = 0.016) {
+  const MAX_NECK  = Math.PI / 4;   // 45° — límite de tensión del cuello
+  const safeDt    = (typeof dt === 'number' && Number.isFinite(dt))
+    ? Math.min(Math.max(dt, 0), 0.1)
+    : 0.016;
+  const alpha     = 1 - Math.exp(-12 * safeDt);
+  const headAlpha = 1 - Math.exp(-30 * safeDt);
+  const walkDecay = Math.exp(-10 * safeDt);
 
   for (const entry of otherPlayers.values()) {
 
@@ -762,20 +842,21 @@ export function updateOtherPlayers() {
     const prevX = entry.group.position.x;
     const prevZ = entry.group.position.z;
 
-    entry.group.position.lerp(entry.targetPos, LERP_FACTOR);
+    entry.group.position.lerp(entry.targetPos, alpha);
 
     const movedXZ = Math.sqrt(
       (entry.group.position.x - prevX) ** 2 +
       (entry.group.position.z - prevZ) ** 2,
     );
+    const isMoving = movedXZ / Math.max(safeDt, 0.001) > 0.06;
 
     // ── Walk phase ────────────────────────────────────────────────
     //  Acumula fase proporcional a la velocidad mientras se camina.
     //  Decae exponencialmente al detenerse para volver a pose de reposo.
-    if (movedXZ > 0.001) {
+    if (isMoving) {
       entry.walkPhase += movedXZ * 12;   // ~paso natural a velocidad normal
     } else {
-      entry.walkPhase *= 0.85;           // decay suave hacia 0
+      entry.walkPhase *= walkDecay;      // decay suave hacia 0 independiente de FPS
     }
 
     // ── Decoupled Head Yaw ────────────────────────────────────────
@@ -783,9 +864,9 @@ export function updateOtherPlayers() {
     //  y la orientación actual del cuerpo.
     const yawDiff = normalizeAngle(entry.targetRotY - entry.group.rotation.y);
 
-    if (movedXZ > 0.001) {
-      // Caminando: cuerpo sigue la cámara con lerp normal.
-      entry.group.rotation.y += yawDiff * LERP_FACTOR;
+    if (isMoving) {
+      // Caminando: cuerpo sigue la cámara con damping exponencial.
+      entry.group.rotation.y += yawDiff * alpha;
     } else {
       // En reposo: el cuerpo solo cede si el cuello está demasiado girado.
       if (Math.abs(yawDiff) > MAX_NECK) {
@@ -795,14 +876,14 @@ export function updateOtherPlayers() {
         const sign       = yawDiff > 0 ? 1 : -1;
         const bodyTarget = normalizeAngle(entry.targetRotY - sign * MAX_NECK);
         const dBody      = normalizeAngle(bodyTarget - entry.group.rotation.y);
-        entry.group.rotation.y += dBody * LERP_FACTOR;
+        entry.group.rotation.y += dBody * alpha;
       }
       // Si |yawDiff| ≤ 45°: cuerpo quieto, la cabeza absorbe todo el giro.
     }
 
     // ── Rotación local de la cabeza (yaw residual) ───────────────
     //  Recalculamos yawDiff después de que el cuerpo haya podido girar
-    //  en este frame. La cabeza se mueve con lerp rápido (0.5) para
+    //  en este frame. La cabeza se mueve con damping rápido para
     //  que la respuesta sea inmediata y fluida.
     const headYaw = normalizeAngle(entry.targetRotY - entry.group.rotation.y);
 
@@ -810,12 +891,12 @@ export function updateOtherPlayers() {
     const parts = entry.group.userData;
     if (!parts?.head) continue;   // guardia: modelo sin userData (fallback verde)
 
-    // Head pitch (arriba/abajo) — lerp normal
+    // Head pitch (arriba/abajo) — damping normal
     parts.head.rotation.x +=
-      (entry.targetRotX - parts.head.rotation.x) * LERP_FACTOR;
+      (entry.targetRotX - parts.head.rotation.x) * alpha;
 
-    // Head yaw (izquierda/derecha) — lerp rápido para respuesta inmediata
-    parts.head.rotation.y += (headYaw - parts.head.rotation.y) * 0.5;
+    // Head yaw (izquierda/derecha) — damping rápido para respuesta inmediata
+    parts.head.rotation.y += (headYaw - parts.head.rotation.y) * headAlpha;
 
     // Walk swing: oscilación cruzada brazos ↔ piernas, estilo Minecraft
     const swing = Math.sin(entry.walkPhase) * (Math.PI / 4);
@@ -825,7 +906,7 @@ export function updateOtherPlayers() {
 
     // Punch override en armR: si punchTimer ≥ 0, animar golpe rápido
     if (entry.punchTimer >= 0) {
-      entry.punchTimer += 0.016;
+      entry.punchTimer += safeDt;
       const t          = Math.min(entry.punchTimer / REMOTE_PUNCH_DURATION, 1);
       const punchAnim  = Math.sin(t * Math.PI);
       // HOTFIX v0.3.1 — signo corregido: suma swing + ángulo de punch hacia adelante

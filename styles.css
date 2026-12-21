@@ -1,453 +1,770 @@
 /* ═══════════════════════════════════════════════════════════════
-   VibeCraft — Estilos globales
+   VibeCraft 1.0 — Minecraft Edition Global Styles
    ═══════════════════════════════════════════════════════════════ */
 
-   *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
-   body {
-     overflow: hidden;
-     background: #000;
-     font-family: 'Courier New', monospace;
-     user-select: none;
-     -webkit-user-select: none;
-   }
-   
-   canvas { display: block; }
-   
-   /* ── CROSSHAIR ─────────────────────────────────────────────────── */
-   #crosshair {
-     position: fixed; top: 50%; left: 50%;
-     transform: translate(-50%, -50%);
-     width: 22px; height: 22px;
-     pointer-events: none; z-index: 200;
-   }
-   #crosshair::before, #crosshair::after {
-     content: ''; position: absolute;
-     background: rgba(255,255,255,0.92);
-     box-shadow: 0 0 3px rgba(0,0,0,0.9);
-   }
-   #crosshair::before { width: 2px;  height: 22px; top: 0;    left: 10px; }
-   #crosshair::after  { width: 22px; height: 2px;  top: 10px; left: 0;    }
-   
-   /* ── OVERLAY DE INICIO / PAUSA ─────────────────────────────────── */
-   #overlay {
-     position: fixed; inset: 0;
-     display: flex; flex-direction: column;
-     align-items: center; justify-content: center;
-     background: rgba(0,0,0,0.78);
-     backdrop-filter: blur(6px);
-     z-index: 300; cursor: pointer; gap: 12px;
-   }
-   #overlay h1 {
-     font-size: clamp(2.5rem, 8vw, 5rem);
-     font-weight: 900; color: #fff;
-     letter-spacing: 0.06em; text-transform: uppercase;
-     text-shadow: 4px 4px 0 #3d7a28, 8px 8px 0 rgba(0,0,0,.35);
-   }
-   #overlay .subtitle {
-     font-size: 1rem; color: #aaffaa;
-     letter-spacing: 0.2em; text-transform: uppercase;
-     animation: blink 1.8s ease-in-out infinite;
-   }
-   @keyframes blink { 0%,100%{opacity:1} 50%{opacity:.35} }
-   
-   #overlay .grid {
-     margin-top: 20px;
-     display: grid; grid-template-columns: 1fr 1fr;
-     gap: 8px 32px; font-size: .82rem; color: #ccc;
-   }
-   .key {
-     display: inline-block;
-     background: rgba(255,255,255,.14);
-     border: 1px solid rgba(255,255,255,.28);
-     border-radius: 4px; padding: 1px 7px;
-     color: #fff; font-size: .78rem;
-     font-family: 'Courier New', monospace;
-   }
-   #overlay .note { margin-top: 14px; font-size: .68rem; color: #666; }
-   
-   /* ── HUD INFERIOR (subido para dejar espacio al Hotbar) ────────── */
-   #hud {
-     position: fixed;
-     bottom: 94px;                          /* ← era 14px; ahora queda sobre el hotbar */
-     left: 50%; transform: translateX(-50%);
-     background: rgba(0,0,0,.52);
-     color: #fff; padding: 6px 18px;
-     border-radius: 6px; font-size: .72rem;
-     letter-spacing: .04em; z-index: 200;
-     pointer-events: none;
-     display: flex; align-items: center; gap: 18px;
-     border: 1px solid rgba(255,255,255,.08);
-   }
-   #hud span { color: #88ff88; font-weight: bold; }
-   
-   /* ── BLOQUE APUNTADO ───────────────────────────────────────────── */
-   #block-info {
-     position: fixed; top: 14px; left: 14px;
-     background: rgba(0,0,0,.52); color: #fff;
-     padding: 7px 13px; border-radius: 6px;
-     font-size: .72rem; z-index: 200;
-     pointer-events: none;
-     border: 1px solid rgba(255,255,255,.08);
-     min-width: 180px;
-   }
-   #block-info .label { color: #aaa; font-size: .65rem; text-transform: uppercase; letter-spacing: .08em; }
-   #block-info .value { color: #88ff88; font-weight: bold; margin-top: 2px; }
-   
-   /* ── DEV TOOLS ─────────────────────────────────────────────────── */
-   /*  Panel retro coherente con el HUD: misma tipografía monospace,
-       mismo fondo oscuro translúcido, borde bevel para integrarse.
-       pointer-events: auto para que los botones funcionen sin
-       Pointer Lock activo.                                             */
-   #dev-tools {
-     position: fixed; top: 78px; left: 14px;   /* debajo de #block-info */
-     background: rgba(0,0,0,.52); color: #fff;
-     padding: 7px 10px; border-radius: 6px;
-     font-size: .70rem; z-index: 400;          /* ← por encima del #overlay (z:300) */
-     pointer-events: auto;                      /* ← clics activos aunque el padre no los tenga */
-     border: 1px solid rgba(255,255,255,.08);
-     min-width: 180px;
-     user-select: none;
-   }
-   .dev-label {
-     color: #aaa; font-size: .65rem;
-     text-transform: uppercase; letter-spacing: .08em;
-     margin-bottom: 5px;
-     font-family: 'Courier New', monospace;
-   }
-   .dev-row { display: flex; gap: 4px; flex-wrap: wrap; }
-   .dev-btn {
-     font-family: 'Courier New', monospace;
-     font-size: .65rem; color: #ddd;
-     background: rgba(60,60,60,0.80);
-     border: none; cursor: pointer;
-     padding: 3px 6px; border-radius: 3px;
-     letter-spacing: .03em;
-     border-top:    1px solid rgba(0,0,0,0.60);
-     border-left:   1px solid rgba(0,0,0,0.60);
-     border-bottom: 1px solid rgba(255,255,255,0.16);
-     border-right:  1px solid rgba(255,255,255,0.16);
-     transition: background .1s, color .1s;
-   }
-   .dev-btn:hover  { background: rgba(100,100,100,0.85); color: #fff; }
-   .dev-btn:active {
-     border-top:    1px solid rgba(255,255,255,0.20);
-     border-left:   1px solid rgba(255,255,255,0.20);
-     border-bottom: 1px solid rgba(0,0,0,0.60);
-     border-right:  1px solid rgba(0,0,0,0.60);
-     background: rgba(40,40,40,0.90); color: #88ff88;
-   }
-   /* Fase activa: borde verde tenue para indicar la hora actual */
-   .dev-btn.active {
-     color: #88ff88;
-     border-top:    1px solid rgba(80,180,80,0.50);
-     border-left:   1px solid rgba(80,180,80,0.50);
-     border-bottom: 1px solid rgba(20,80,20,0.60);
-     border-right:  1px solid rgba(20,80,20,0.60);
-     background: rgba(30,60,30,0.80);
-   }
-   
-   /* ── ESTADO (vel Y / suelo) ────────────────────────────────────── */
-   #state {
-     position: fixed; top: 14px; right: 14px;
-     background: rgba(0,0,0,.52); color: #fff;
-     padding: 7px 13px; border-radius: 6px;
-     font-size: .70rem; z-index: 200;
-     pointer-events: none;
-     border: 1px solid rgba(255,255,255,.08);
-     text-align: right;
-   }
-   #state span { color: #ffdd88; }
-   
-   /* ══════════════════════════════════════════════════════════════════
-      🎒  HOTBAR — Barra de objetos retro estilo pixel-art
-      ══════════════════════════════════════════════════════════════════
-      Estética inspirada en las primeras versiones de consola:
-      fondo gris oscuro, bordes bevel con box-shadow, slot seleccionado
-      con contorno blanco grueso tipo "Gameboy Advance".
-      ══════════════════════════════════════════════════════════════════ */
-   #hotbar {
-     position: fixed;
-     bottom: 14px;
-     left: 50%;
-     transform: translateX(-50%);
-     display: flex;
-     align-items: center;
-     gap: 4px;
-     padding: 5px 7px;
-     z-index: 200;
-     pointer-events: none;
-   
-     /* Contenedor: fondo oscuro pixelado con borde bevel exterior */
-     background: rgba(30, 30, 30, 0.82);
-     border-top:    2px solid rgba(255,255,255,0.18);   /* luz superior */
-     border-left:   2px solid rgba(255,255,255,0.18);   /* luz izquierda */
-     border-bottom: 2px solid rgba(0,0,0,0.60);         /* sombra inferior */
-     border-right:  2px solid rgba(0,0,0,0.60);         /* sombra derecha */
-     image-rendering: pixelated;
-   }
-   
-   /* ── Slot individual ────────────────────────────────────────────── */
-   .hotbar-slot {
-     position: relative;
-     width: 52px;
-     height: 52px;
-     display: flex;
-     align-items: center;
-     justify-content: center;
-   
-     /* Fondo gris medio con bevel INVERSO al contenedor:
-        sombra arriba/izquierda → parece hundido (inset) */
-     background: rgba(80, 80, 80, 0.65);
-     border-top:    2px solid rgba(0,0,0,0.55);
-     border-left:   2px solid rgba(0,0,0,0.55);
-     border-bottom: 2px solid rgba(255,255,255,0.20);
-     border-right:  2px solid rgba(255,255,255,0.20);
-     image-rendering: pixelated;
-   }
-   
-   /* El canvas del icono dentro del slot */
-   .hotbar-slot canvas {
-     display: block;
-     width:  40px;   /* escalar 36px → 40px con CSS para mejor legibilidad */
-     height: 40px;
-     image-rendering: pixelated;
-     image-rendering: crisp-edges;
-   }
-   
-   /* ── Número de tecla en esquina inferior-derecha ────────────────── */
-   .slot-number {
-     position: absolute;
-     bottom: 2px;
-     right: 4px;
-     font-size: 9px;
-     color: rgba(255,255,255,0.45);
-     font-family: 'Courier New', monospace;
-     font-weight: bold;
-     line-height: 1;
-     pointer-events: none;
-   }
-   
-   /* ── Slot SELECCIONADO ──────────────────────────────────────────── */
-   /* Borde blanco grueso (3 px) + fondo más claro + brillo en esquinas */
-   .hotbar-slot.selected {
-     background: rgba(200, 200, 200, 0.20);
-   
-     /* Bevel invertido: luz arriba/izquierda → parece elevado/activo */
-     border-top:    3px solid rgba(255,255,255,0.90);
-     border-left:   3px solid rgba(255,255,255,0.90);
-     border-bottom: 3px solid rgba(0,0,0,0.70);
-     border-right:  3px solid rgba(0,0,0,0.70);
-   
-     /* Sombra exterior brillante (tipo glow blanco tenue) */
-     box-shadow: 0 0 0 1px rgba(255,255,255,0.30),
-                 inset 0 0 8px rgba(255,255,255,0.08);
-   }
-   
-   /* Número del slot seleccionado: más visible */
-   .hotbar-slot.selected .slot-number {
-     color: rgba(255,255,230,0.85);
-   }
+body {
+  overflow: hidden;
+  background: #000;
+  font-family: 'Courier New', monospace;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+canvas { display: block; }
+
+/* ── CROSSHAIR ─────────────────────────────────────────────────── */
+#crosshair {
+  position: fixed;
+  top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  width: 22px; height: 22px;
+  pointer-events: none;
+  z-index: 200;
+  mix-blend-mode: difference;
+}
+#crosshair::before, #crosshair::after {
+  content: '';
+  position: absolute;
+  background: rgba(255, 255, 255, 0.95);
+}
+#crosshair::before { width: 2px;  height: 20px; top: 1px;  left: 10px; }
+#crosshair::after  { width: 20px; height: 2px;  top: 10px; left: 1px;  }
+
+/* ── UNDERWATER & DAMAGE OVERLAYS ──────────────────────────────── */
+#underwater-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 150;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(22, 85, 170, 0.28) 0%,
+    rgba(10, 48, 120, 0.62) 100%
+  );
+  transition: opacity 180ms ease;
+}
+#underwater-overlay.active { opacity: 1; }
+
+#damage-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 250;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(200, 0, 0, 0.08) 35%,
+    rgba(210, 0, 0, 0.65) 100%
+  );
+  transition: opacity 220ms ease-out;
+}
+#damage-overlay.flash {
+  opacity: 1;
+  transition: opacity 40ms ease-in;
+}
+
+/* ── F3 DEBUG SCREEN ───────────────────────────────────────────── */
+#debug-overlay {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  pointer-events: none;
+  z-index: 220;
+  font-family: 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.35;
+  color: #f0f0f0;
+}
+.dbg-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dbg-col--right {
+  align-items: flex-end;
+  text-align: right;
+}
+.dbg-line {
+  background: rgba(0, 0, 0, 0.48);
+  padding: 1px 6px;
+  text-shadow: 1px 1px 0 #000;
+  white-space: nowrap;
+}
+.dbg-line span {
+  color: #9cff9c;
+  font-weight: bold;
+}
+
+/* ── DEV TOOLS (tucked cleanly: visible only in F3 debug or Pause) ─ */
+#dev-tools {
+  display: none;
+  position: fixed;
+  top: 14px;
+  right: 14px;
+  background: rgba(20, 20, 20, 0.82);
+  color: #fff;
+  padding: 8px 10px;
+  font-size: 0.70rem;
+  z-index: 410;
+  pointer-events: auto;
+  border-style: solid;
+  border-width: 2px;
+  border-top-color:    #5a5a5a;
+  border-left-color:   #5a5a5a;
+  border-right-color:  #1a1a1a;
+  border-bottom-color: #1a1a1a;
+  outline: 2px solid #000;
+  user-select: none;
+}
+body.debug-active #dev-tools,
+body.pause-active #dev-tools {
+  display: block;
+}
+body.debug-active #dev-tools {
+  top: auto;
+  bottom: 14px;
+  right: 14px;
+}
+
+.dev-label {
+  color: #bbb;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-bottom: 5px;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+}
+.dev-row { display: flex; gap: 4px; flex-wrap: wrap; }
+.dev-btn {
+  font-family: 'Courier New', monospace;
+  font-size: 0.68rem;
+  font-weight: bold;
+  color: #e0e0e0;
+  background: #555;
+  border: none;
+  cursor: pointer;
+  padding: 4px 7px;
+  letter-spacing: 0.03em;
+  border-top:    2px solid #888;
+  border-left:   2px solid #888;
+  border-bottom: 2px solid #222;
+  border-right:  2px solid #222;
+  transition: background 80ms, color 80ms;
+}
+.dev-btn:hover { background: #6b6b98; color: #ffffa0; }
+.dev-btn:active {
+  border-top:    2px solid #222;
+  border-left:   2px solid #222;
+  border-bottom: 2px solid #888;
+  border-right:  2px solid #888;
+}
+.dev-btn.active {
+  color: #9cff9c;
+  background: #2f5a2f;
+  border-top-color: #55a555;
+  border-left-color: #55a555;
+}
+
+/* ── PAUSE OVERLAY ─────────────────────────────────────────────── */
+#overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+  z-index: 300;
+  cursor: default;
+  gap: 12px;
+}
+#overlay h1 {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(1.3rem, 3.5vw, 2.2rem);
+  color: #fff;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-shadow: 3px 3px 0 #3f3f3f, 5px 5px 0 rgba(0, 0, 0, 0.5);
+}
+
+/* ── DEATH SCREEN ──────────────────────────────────────────────── */
+#death-screen {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: rgba(130, 14, 14, 0.68);
+  z-index: 650;
+  gap: 10px;
+  cursor: default;
+}
+.death-title {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(1.8rem, 5vw, 3.2rem);
+  color: #fff;
+  text-shadow: 4px 4px 0 #3f0000, 6px 6px 0 rgba(0, 0, 0, 0.6);
+  margin-bottom: 6px;
+}
+.death-score {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.6rem, 1.4vw, 0.85rem);
+  color: #ffff55;
+  text-shadow: 2px 2px 0 #000;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ❤️  HUD BOTTOM — Held Item Name + Survival Status Bars + Hotbar
+   ══════════════════════════════════════════════════════════════════ */
+#hud-bottom {
+  position: fixed;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  z-index: 200;
+  pointer-events: none;
+}
+
+/* Floating held item name (fades out after 2s) */
+#held-item-name {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 11px;
+  color: #ffffff;
+  text-shadow: 2px 2px 0 #000;
+  letter-spacing: 0.04em;
+  min-height: 16px;
+  opacity: 0;
+  transition: opacity 400ms ease;
+  margin-bottom: 2px;
+}
+#held-item-name.visible {
+  opacity: 1;
+  transition: opacity 80ms ease;
+}
+
+/* Survival status bars container (hidden in Creative) */
+#status-bars {
+  width: 100%;
+  max-width: 506px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 4px;
+}
+body.gamemode-creative #status-bars {
+  display: none;
+}
+
+.status-bars-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+}
+
+#hearts-bar,
+#hunger-bar,
+#oxygen-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+#oxygen-bar {
+  justify-content: flex-end;
+  width: 100%;
+  min-height: 16px;
+}
+
+/* Pixel-art SVG status icons */
+.mc-icon {
+  width: 16px;
+  height: 16px;
+  display: inline-block;
+  image-rendering: pixelated;
+  filter: drop-shadow(1px 1px 0 rgba(0, 0, 0, 0.85));
+}
+
+/* XP Bar */
+#xp-bar-wrap {
+  position: relative;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+#xp-level {
+  position: absolute;
+  top: -13px;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 10px;
+  color: #80ff20;
+  text-shadow:
+    -1px -1px 0 #000,  1px -1px 0 #000,
+    -1px  1px 0 #000,  1px  1px 0 #000;
+  line-height: 1;
+}
+#xp-bar {
+  width: 100%;
+  height: 8px;
+  background: #222;
+  border: 2px solid #000;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12);
+  overflow: hidden;
+}
+#xp-bar-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(to bottom, #98ff38 0%, #58c818 100%);
+  transition: width 150ms ease;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   🎒  HOTBAR — Classic Minecraft Hotbar
+   ══════════════════════════════════════════════════════════════════ */
+#hotbar {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  pointer-events: none;
+
+  background: rgba(28, 28, 28, 0.84);
+  border-top:    2px solid rgba(255, 255, 255, 0.22);
+  border-left:   2px solid rgba(255, 255, 255, 0.22);
+  border-bottom: 2px solid rgba(0, 0, 0, 0.72);
+  border-right:  2px solid rgba(0, 0, 0, 0.72);
+  outline: 2px solid #000;
+  image-rendering: pixelated;
+}
+
+.hotbar-slot {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  background: rgba(100, 100, 100, 0.62);
+  border-top:    2px solid rgba(0, 0, 0, 0.60);
+  border-left:   2px solid rgba(0, 0, 0, 0.60);
+  border-bottom: 2px solid rgba(255, 255, 255, 0.22);
+  border-right:  2px solid rgba(255, 255, 255, 0.22);
+  image-rendering: pixelated;
+}
+
+.hotbar-slot canvas {
+  display: block;
+  width:  40px;
+  height: 40px;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.slot-number {
+  position: absolute;
+  top: 2px;
+  left: 4px;
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.45);
+  font-family: 'Courier New', monospace;
+  font-weight: bold;
+  line-height: 1;
+  pointer-events: none;
+}
+
+/* Stack count badge (Survival mode) */
+.slot-count {
+  position: absolute;
+  bottom: 2px;
+  right: 3px;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 9px;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #000, 2px 2px 0 #000;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hotbar-slot.selected {
+  background: rgba(220, 220, 220, 0.25);
+  border-top:    3px solid #ffffff;
+  border-left:   3px solid #ffffff;
+  border-bottom: 3px solid #444444;
+  border-right:  3px solid #444444;
+  box-shadow: 0 0 0 2px #000, inset 0 0 6px rgba(255, 255, 255, 0.14);
+  z-index: 2;
+}
+.hotbar-slot.selected .slot-number {
+  color: rgba(255, 255, 200, 0.90);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   💬  CHAT
+   ══════════════════════════════════════════════════════════════════ */
+#chat-container {
+  display: flex;
+  position: fixed;
+  bottom: 118px;
+  left: 16px;
+  z-index: 420;
+  flex-direction: column;
+  gap: 5px;
+  width: min(440px, 90vw);
+  pointer-events: none;
+}
+#chat-messages {
+  max-height: 190px;
+  overflow-y: auto;
+  color: #ffffff;
+  text-shadow: 1px 1px 0 #000;
+  font-family: 'Courier New', monospace;
+  font-size: 13px;
+  line-height: 1.4;
+  pointer-events: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255,255,255,0.3) transparent;
+}
+#chat-messages .chat-line {
+  background: rgba(0, 0, 0, 0.42);
+  padding: 2px 7px;
+  margin-bottom: 2px;
+  word-wrap: break-word;
+}
+#chat-messages .chat-line--system {
+  color: #ffff80;
+}
+#chat-input {
+  padding: 6px 8px;
+  font-family: 'Courier New', monospace;
+  font-size: 13px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  border: 2px solid #a0a0a0;
+  outline: none;
+  pointer-events: auto;
+}
+#chat-input:focus {
+  border-color: #ffffff;
+}
 
 /* ══════════════════════════════════════════════════════════════════
    🎮  VISIBILIDAD POR ESTADO
-   ──────────────────────────────────────────────────────────────────
-   body.menu-active → mostramos #main-menu, ocultamos todo el HUD.
-   Sin la clase      → ocultamos el menú, mostramos el HUD.
-
-   Usamos !important solo en la regla de ocultado de HUD para que no
-   haya conflictos con las declaraciones inline que pueda poner JS.
    ══════════════════════════════════════════════════════════════════ */
+#main-menu                   { display: none; }
+body.menu-active #main-menu  { display: flex; }
 
-/* Menú principal: oculto por defecto, visible si body.menu-active */
-#main-menu                    { display: none; }
-body.menu-active  #main-menu  { display: flex; }
-
-/* HUD: visible por defecto, oculto si body.menu-active */
 body.menu-active #crosshair,
-body.menu-active #hud,
-body.menu-active #block-info,
+body.menu-active #debug-overlay,
 body.menu-active #dev-tools,
-body.menu-active #state,
-body.menu-active #hotbar { display: none !important; }
-
-/* Inventory overlay y cursor-item: nunca visibles en el menú principal */
-body.menu-active #inventory-overlay { display: none !important; }
-body.menu-active #cursor-item       { display: none !important; }
-
-/* Overlay de PAUSA: oculto por defecto.
-   Se muestra vía JS (ui.js → controls 'unlock' event).
-   CAMBIO: quitamos display:flex del selector original
-   y lo manejamos sólo desde JS. */
-#overlay { display: none; }
-
+body.menu-active #hud-bottom,
+body.menu-active #underwater-overlay,
+body.menu-active #damage-overlay,
+body.menu-active #death-screen,
+body.menu-active #chat-container,
+body.menu-active #inventory-overlay,
+body.menu-active #cursor-item { display: none !important; }
 
 /* ══════════════════════════════════════════════════════════════════
-   🏠  MENÚ PRINCIPAL — #main-menu
+   🏠  MENÚ PRINCIPAL — Modern Minecraft Java Edition
    ══════════════════════════════════════════════════════════════════ */
 #main-menu {
   position: fixed;
   inset: 0;
   z-index: 500;
-
-  /* Fondo: world 3D visible detrás + velo oscuro para legibilidad */
-  background:
-    linear-gradient(
-      to bottom,
-      rgba(0, 0, 0, 0.18) 0%,
-      rgba(0, 0, 0, 0.55) 100%
-    );
-
+  /* Light center so the 3D shader landscape shines; soft dark vignette on edges */
+  background: radial-gradient(
+    ellipse at center,
+    rgba(0, 0, 0, 0.04) 22%,
+    rgba(0, 0, 0, 0.34) 72%,
+    rgba(0, 0, 0, 0.62) 100%
+  );
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 0;
-
-  /* Cursor normal en el menú */
   cursor: default;
   user-select: none;
+  padding: 24px 16px 48px;
 }
 
-/* ── Wrapper: contiene el título y ancla el splash ── */
+/* ── Floating Player Profile Card (top-right) ──────────────────── */
+.player-profile-card {
+  position: fixed;
+  top: 16px;
+  right: 18px;
+  z-index: 520;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px 8px 9px;
+  background: rgba(24, 24, 28, 0.78);
+  backdrop-filter: blur(6px);
+  border-style: solid;
+  border-width: 2px;
+  border-top-color:    rgba(255, 255, 255, 0.30);
+  border-left-color:   rgba(255, 255, 255, 0.30);
+  border-right-color:  rgba(0, 0, 0, 0.75);
+  border-bottom-color: rgba(0, 0, 0, 0.75);
+  outline: 2px solid rgba(0, 0, 0, 0.85);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+.player-profile-card:hover {
+  border-top-color: rgba(255, 255, 190, 0.55);
+  border-left-color: rgba(255, 255, 190, 0.55);
+}
+
+.profile-avatar-wrap {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  background: #141414;
+  border-style: solid;
+  border-width: 2px;
+  border-top-color:    #1a1a1a;
+  border-left-color:   #1a1a1a;
+  border-right-color:  #666;
+  border-bottom-color: #666;
+  outline: 1px solid #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+}
+.profile-avatar-wrap:hover {
+  outline-color: #ffff80;
+}
+#skin-face-preview {
+  width: 36px;
+  height: 36px;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.profile-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.profile-label {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 7px;
+  letter-spacing: 0.12em;
+  color: #a8b4c8;
+  text-shadow: 1px 1px 0 #000;
+}
+.mc-input--profile {
+  width: 148px !important;
+  margin-top: 0 !important;
+  padding: 5px 8px !important;
+  font-size: 0.50rem !important;
+  text-align: left !important;
+  background: rgba(0, 0, 0, 0.65);
+  border: 2px solid #6a6a6a;
+}
+.mc-input--profile:focus {
+  border-color: #ffff80;
+  background: rgba(0, 0, 0, 0.88);
+}
+
+/* ── Blocky 3D-Extruded Minecraft Title + Sub-Banner ───────────── */
 .title-wrapper {
-  position: relative;      /* containing block para .mc-splash */
-  display: inline-block;   /* se contrae al ancho real del texto */
-  margin-bottom: 12px;     /* separación hacia los botones (antes en .mc-title) */
-  margin-top: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-bottom: 34px;
 }
 
-/* ── Título ─────────────────────────────────────────────────────── */
-/*
-   Técnica de borde negro:
-   8 text-shadows desplazados en diagonal/horizontal/vertical
-   forman un contorno limpio de 3 px.
-   El color base es amarillo dorado + sombra naranja-marrón
-   para imitar el degradado del logo de Minecraft.
-*/
 .mc-title {
-  position: relative;   /* crea stacking context → queda bajo .mc-splash */
+  position: relative;
   z-index: 1;
   font-family: 'Press Start 2P', 'Courier New', monospace;
-  font-size: clamp(2.2rem, 6vw, 5rem);
+  font-size: clamp(2.3rem, 6.2vw, 4.9rem);
   text-transform: uppercase;
-  letter-spacing: 0.10em;
-  color: #ffd700;
-
+  letter-spacing: 0.08em;
+  color: #f4f4f4;
+  /* Blocky 3D stone/gold extrusion stack */
   text-shadow:
-    /* Borde negro (8 direcciones) */
-    -3px -3px 0 #000,  3px -3px 0 #000,
-    -3px  3px 0 #000,  3px  3px 0 #000,
-     0   -3px 0 #000,  0    3px 0 #000,
-    -3px  0   0 #000,  3px  0   0 #000,
-    /* Sombra de profundidad naranja (icónico del logo) */
-     5px  5px 0 #c07000,
-     9px  9px 0 rgba(0, 0, 0, 0.50);
-
-  /* Resplandor suave amarillo alrededor del título */
-  filter: drop-shadow(0 0 28px rgba(255, 200, 0, 0.45));
-
+    /* Crisp black pixel outline */
+    -3px -3px 0 #141414,  3px -3px 0 #141414,
+    -3px  3px 0 #141414,  3px  3px 0 #141414,
+     0   -3px 0 #141414,  0    3px 0 #141414,
+    -3px  0   0 #141414,  3px  0   0 #141414,
+    /* 3D stepped extrusion layers */
+     0    4px 0 #b8b8b8,
+     0    6px 0 #8a8a8a,
+     0    8px 0 #5e5e5e,
+     0   10px 0 #3a3a3a,
+     0   12px 0 #1c1c1c,
+     4px 14px 0 rgba(0, 0, 0, 0.55);
+  filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.45));
   margin: 0;
+  line-height: 1.05;
 }
 
-/* ── Splash text (texto decorativo giratorio) ───────────────────── */
-.mc-splash {
-  position: absolute;   /* sacado del flujo flex → puede ir encima del título */
-  z-index: 10;          /* por encima de .mc-title (z-index: 1) */
-  right: -5%;
-  bottom: -18%;
-  transform: rotate(-20deg);
-  transform-origin: right center;
+.mc-edition-banner {
+  margin-top: 16px;
+  padding: 5px 16px;
   font-family: 'Press Start 2P', 'Courier New', monospace;
-  font-size: clamp(0.45rem, 1.2vw, 0.65rem);
+  font-size: clamp(0.46rem, 1.05vw, 0.64rem);
+  letter-spacing: 0.24em;
+  color: #f2f2f2;
+  background: rgba(18, 18, 20, 0.72);
+  border-top:    2px solid #8a8a8a;
+  border-bottom: 2px solid #2b2b2b;
+  border-left:   2px solid #555;
+  border-right:  2px solid #555;
+  outline: 2px solid rgba(0, 0, 0, 0.8);
+  text-shadow: 2px 2px 0 #000;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.mc-splash {
+  position: absolute;
+  z-index: 10;
+  right: -34px;
+  top: 52%;
+  transform: rotate(-16deg);
+  transform-origin: center center;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.46rem, 1.05vw, 0.64rem);
   color: #ffff55;
-  text-shadow: 1px 1px 0 #8b8b00, 2px 2px 0 rgba(0,0,0,0.6);
+  text-shadow:
+    1px 1px 0 #6a6a00,
+    2px 2px 0 #3a3a00,
+    3px 3px 0 rgba(0, 0, 0, 0.8);
   white-space: nowrap;
   pointer-events: none;
-  animation: splashBob 1.4s ease-in-out infinite;
+  animation: splashBob 1.3s ease-in-out infinite;
 }
 
 @keyframes splashBob {
-  0%, 100% { transform: rotate(-20deg) scale(1.00); }
-  50%       { transform: rotate(-20deg) scale(1.10); }
+  0%, 100% { transform: rotate(-16deg) scale(1.00); }
+  50%       { transform: rotate(-16deg) scale(1.09); }
 }
 
-/* ── Columna de botones ─────────────────────────────────────────── */
+/* ── Input estilo Minecraft ────────────────────────────────────── */
+.mc-input {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.5rem, 1.1vw, 0.65rem);
+  color: #ffffff;
+  background: #000000;
+  border: 2px solid #a0a0a0;
+  padding: 10px 12px;
+  width: clamp(240px, 38vw, 380px);
+  outline: none;
+  margin-top: 10px;
+  text-align: center;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.8);
+}
+.mc-input:focus {
+  border-color: #ffffa0;
+}
+.mc-input--full {
+  width: 100%;
+  margin-top: 0;
+  text-align: left;
+}
+
+/* ── Columna de botones (Minecraft Java Layout) ────────────────── */
 .mc-btn-col {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
-  margin-top: 40px;
-  margin-bottom: 28px;
+  gap: 10px;
+  width: clamp(280px, 42vw, 410px);
+  margin-top: 8px;
+  margin-bottom: 18px;
 }
 
-/* ══════════════════════════════════════════════════════════════════
-   🪨  BOTÓN ESTILO MINECRAFT — .mc-btn
-   ──────────────────────────────────────────────────────────────────
-   Anatomía visual:
-     • Fondo: gris piedra con sutil patrón de ruido mediante gradiente
-     • Borde: bevel 3D — aristas superiores/izquierdas más claras
-               aristas inferiores/derechas más oscuras
-     • Texto: blanco, fuente pixelada, sombra oscura (offset 2px)
-     • Hover : fondo azul-grisáceo + aristas más brillantes (Minecraft original)
-     • Active: bevel invertido (efecto de pulsación)
-     • Disabled: semitransparente + cursor prohibido
-   ══════════════════════════════════════════════════════════════════ */
+.mc-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  width: 100%;
+  margin-top: 6px;
+}
+
+/* ── Botón estilo Minecraft (.mc-btn) ──────────────────────────── */
 .mc-btn {
   font-family: 'Press Start 2P', 'Courier New', monospace;
-  font-size: clamp(0.52rem, 1.3vw, 0.72rem);
+  font-size: clamp(0.52rem, 1.2vw, 0.70rem);
   color: #fff;
   text-shadow: 2px 2px 0 #3f3f3f;
   text-align: center;
   line-height: 1.3;
   letter-spacing: 0.04em;
 
-  width: clamp(240px, 38vw, 380px);
-  padding: 13px 20px;
+  width: clamp(280px, 42vw, 410px);
+  padding: 13px 18px;
 
   cursor: pointer;
-  background-color: #8b8b8b;
-
-  /* Textura tipo piedra: capas de gradiente cruzadas en cuadrícula de 4 px */
+  background-color: #7c7c7c;
   background-image:
+    linear-gradient(to bottom, rgba(255,255,255,0.08) 0%, rgba(0,0,0,0.08) 100%),
     repeating-linear-gradient(
       90deg,
-      rgba(0,0,0,0.04) 0px, rgba(0,0,0,0.04) 1px,
+      rgba(0,0,0,0.05) 0px, rgba(0,0,0,0.05) 1px,
       transparent 1px, transparent 4px
     ),
     repeating-linear-gradient(
       0deg,
-      rgba(0,0,0,0.04) 0px, rgba(0,0,0,0.04) 1px,
+      rgba(0,0,0,0.05) 0px, rgba(0,0,0,0.05) 1px,
       transparent 1px, transparent 4px
     );
 
-  /* Bevel clásico: aristas superiores/izquierdas claras, inferiores/derechas oscuras */
   border-style: solid;
   border-width: 3px;
   border-top-color:    #c8c8c8;
   border-left-color:   #c8c8c8;
   border-right-color:  #3a3a3a;
   border-bottom-color: #3a3a3a;
-
-  /* Borde exterior negro de 1 px (contorno duro) */
   outline: 2px solid #000;
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.35);
 
-  transition: background-color 60ms, border-color 60ms, color 60ms;
+  transition: background-color 60ms, border-color 60ms, color 60ms, transform 50ms;
   image-rendering: pixelated;
 }
 
-/* Hover: fondo azul-gris + aristas más brillantes (igual al original) */
-.mc-btn:hover:not(:disabled) {
-  background-color: #9898c8;      /* azul-grisáceo característico de Minecraft */
-  border-top-color:    #d4d4f0;
-  border-left-color:   #d4d4f0;
-  border-right-color:  #4a4a7a;
-  border-bottom-color: #4a4a7a;
-  color: #ffffa0;                  /* texto amarillo-claro en hover */
-  text-shadow: 2px 2px 0 #5a5a00;
+.mc-btn--main {
+  width: 100%;
 }
 
-/* Active (clic): bevel invertido → parece que se hunde */
+.mc-btn--half {
+  width: 100%;
+  padding: 12px 10px;
+  font-size: clamp(0.46rem, 1.0vw, 0.62rem);
+}
+
+.mc-btn:hover:not(:disabled) {
+  background-color: #7e88bf;
+  border-top-color:    #ccd4ff;
+  border-left-color:   #ccd4ff;
+  border-right-color:  #3d4575;
+  border-bottom-color: #3d4575;
+  color: #ffffa0;
+  text-shadow: 2px 2px 0 #4a4a00;
+}
+
 .mc-btn:active:not(:disabled) {
   border-top-color:    #3a3a3a;
   border-left-color:   #3a3a3a;
@@ -456,7 +773,6 @@ body.menu-active #cursor-item       { display: none !important; }
   transform: translateY(1px);
 }
 
-/* Disabled: opaco + cursor prohibido + tinte oscuro */
 .mc-btn--disabled,
 .mc-btn:disabled {
   opacity: 0.55;
@@ -464,138 +780,51 @@ body.menu-active #cursor-item       { display: none !important; }
   filter: brightness(0.80);
 }
 
-/* Badge "(Soon…)" dentro del botón de multiplayer */
-.mc-soon {
-  font-size: 0.75em;
-  color: #ffcc55;
-  opacity: 0.85;
-}
-
-/* ── Versión ─────────────────────────────────────────────────────── */
-.mc-version {
-  font-family: 'Press Start 2P', 'Courier New', monospace;
-  font-size: clamp(0.38rem, 0.9vw, 0.52rem);
-  color: rgba(255, 255, 255, 0.40);
-  text-shadow: 1px 1px 0 #000;
-  letter-spacing: 0.05em;
-}
-
-/* ══════════════════════════════════════════════════════════════════
-   🌍  GESTOR DE MUNDOS — #world-manager
-   ══════════════════════════════════════════════════════════════════ */
-
-#world-manager {
-  width: clamp(300px, 90vw, 620px);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  /* Aparece en el mismo espacio que .mc-btn-col dentro del flex
-     de #main-menu, por lo que hereda el centrado vertical/horizontal */
-}
-
-/* ── Subtítulo ──────────────────────────────────────────────────── */
-.wm-title {
-  font-family: 'Press Start 2P', 'Courier New', monospace;
-  font-size: clamp(0.55rem, 1.4vw, 0.80rem);
-  color: #fff;
-  text-shadow: 2px 2px 0 #000;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  margin: 0 0 4px;
-}
-
-/* ── Lista scrolleable ──────────────────────────────────────────── */
-#worlds-list {
-  width: 100%;
-  height: 300px;
-  overflow-y: auto;
-  overflow-x: hidden;
-
-  background: rgba(0, 0, 0, 0.60);
-
-  /* Bevel oscuro: aristas superiores/izquierdas oscuras (panel hundido) */
-  border-style: solid;
-  border-width: 2px;
-  border-top-color:    #1a1a1a;
-  border-left-color:   #1a1a1a;
-  border-right-color:  #606060;
-  border-bottom-color: #606060;
-
-  /* Scrollbar retro */
-  scrollbar-width: thin;
-  scrollbar-color: #555 #111;
-}
-#worlds-list::-webkit-scrollbar       { width: 8px; }
-#worlds-list::-webkit-scrollbar-track { background: #111; }
-#worlds-list::-webkit-scrollbar-thumb { background: #555; border: 1px solid #000; }
-
-/* ── Ítem de mundo ─────────────────────────────────────────────── */
-.world-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  cursor: default;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-  transition: background 80ms;
-}
-.world-item:last-child { border-bottom: none; }
-.world-item:hover      { background: rgba(255, 255, 255, 0.08); }
-
-/* Lado izquierdo: nombre + metadatos */
-.world-item__info {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 0;          /* permite que el texto se trunque con ellipsis */
-}
-.world-item__name {
-  font-family: 'Press Start 2P', 'Courier New', monospace;
-  font-size: clamp(0.48rem, 1.1vw, 0.62rem);
-  color: #fff;
-  text-shadow: 1px 1px 0 #000;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.world-item__meta {
-  font-family: 'Press Start 2P', 'Courier New', monospace;
-  font-size: clamp(0.36rem, 0.85vw, 0.46rem);
-  color: #888;
-  text-shadow: 1px 1px 0 #000;
-  white-space: nowrap;
-}
-
-/* Lado derecho: botones de acción */
-.world-item__actions {
-  display: flex;
-  gap: 5px;
-  flex-shrink: 0;
-}
-
-/* ── Modificador de tamaño pequeño para botones dentro del gestor ─ */
-/*  .mc-btn--sm reduce el ancho fijo y el padding para que quepan
-    3 botones en la barra de acciones y los de ítem queden compactos. */
 .mc-btn--sm {
-  font-size: clamp(0.38rem, 0.9vw, 0.52rem);
+  font-size: clamp(0.40rem, 0.9vw, 0.54rem);
   width: auto;
-  min-width: clamp(64px, 12vw, 100px);
-  padding: 8px 10px;
+  min-width: clamp(72px, 12vw, 112px);
+  padding: 9px 12px;
 }
 
-/* ── Barra de acciones inferior ─────────────────────────────────── */
-.wm-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: center;
-  flex-wrap: wrap;
+.mc-btn--opt {
   width: 100%;
-  margin-top: 2px;
+  font-size: 0.54rem;
+  padding: 11px 12px;
 }
 
-/* ── Color de acento: botón "Borrar" → rojo tenue ───────────────── */
+.mc-btn--shader-on {
+  background-color: #3c6e47;
+  border-top-color:    #78c888;
+  border-left-color:   #78c888;
+  border-right-color:  #1e3d24;
+  border-bottom-color: #1e3d24;
+  color: #e6ffe6;
+}
+.mc-btn--shader-on:hover:not(:disabled) {
+  background-color: #4c8658;
+  border-top-color:    #98e4a8;
+  border-left-color:   #98e4a8;
+  border-right-color:  #264d2e;
+  border-bottom-color: #264d2e;
+  color: #ffffa0;
+}
+
+.mc-btn--primary {
+  background-color: #4a7c3a;
+  border-top-color:    #7cc466;
+  border-left-color:   #7cc466;
+  border-right-color:  #24421a;
+  border-bottom-color: #24421a;
+}
+.mc-btn--primary:hover:not(:disabled) {
+  background-color: #5a9646;
+  border-top-color:    #9ce088;
+  border-left-color:   #9ce088;
+  border-right-color:  #2f5622;
+  border-bottom-color: #2f5622;
+}
+
 .mc-btn--danger {
   background-color: #8b3030;
   border-top-color:    #c85050;
@@ -613,126 +842,454 @@ body.menu-active #cursor-item       { display: none !important; }
   text-shadow: 2px 2px 0 #5a0000;
 }
 
+/* ── Bottom Footer Bar ─────────────────────────────────────────── */
+.mc-footer {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 16px;
+  pointer-events: none;
+  z-index: 510;
+}
+.mc-version {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.38rem, 0.85vw, 0.50rem);
+  color: rgba(255, 255, 255, 0.82);
+  text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.88);
+  letter-spacing: 0.04em;
+}
+.mc-version--right {
+  text-align: right;
+  color: rgba(255, 255, 255, 0.72);
+}
+
 /* ══════════════════════════════════════════════════════════════════
-   🌍  INTERRUPTOR DE ESTADO — body.wm-active
-   ══════════════════════════════════════════════════════════════════
-   Cuando el Gestor de Mundos está visible, eliminamos del flujo los
-   elementos decorativos del menú principal que ya no tienen contexto
-   visual relevante: el splash text giratorio y la etiqueta de versión.
-
-   Se usa !important para sobreescribir el display que pudiera haber
-   asignado JS u otras reglas de especificidad media.
+   🌍  GESTOR DE MUNDOS — #world-manager
    ══════════════════════════════════════════════════════════════════ */
-body.wm-active .mc-splash  { display: none !important; }
-body.wm-active .mc-version { display: none !important; }
+#world-manager {
+  width: clamp(320px, 90vw, 660px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+  padding: 14px 16px 16px;
+  background: rgba(24, 24, 28, 0.84);
+  backdrop-filter: blur(6px);
+  border-style: solid;
+  border-width: 3px;
+  border-top-color:    #6c6c6c;
+  border-left-color:   #6c6c6c;
+  border-right-color:  #181818;
+  border-bottom-color: #181818;
+  outline: 2px solid #000;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  animation: modalPop 140ms ease-out;
+}
 
+.wm-header {
+  width: 100%;
+  padding-bottom: 8px;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.12);
+  text-align: center;
+}
+
+.wm-title {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.58rem, 1.4vw, 0.82rem);
+  color: #fff;
+  text-shadow: 2px 2px 0 #000;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  margin: 0;
+}
+
+#worlds-list {
+  width: 100%;
+  height: 290px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: rgba(0, 0, 0, 0.65);
+  border-style: solid;
+  border-width: 2px;
+  border-top-color:    #1a1a1a;
+  border-left-color:   #1a1a1a;
+  border-right-color:  #606060;
+  border-bottom-color: #606060;
+  scrollbar-width: thin;
+  scrollbar-color: #555 #111;
+}
+#worlds-list::-webkit-scrollbar       { width: 8px; }
+#worlds-list::-webkit-scrollbar-track { background: #111; }
+#worlds-list::-webkit-scrollbar-thumb { background: #555; border: 1px solid #000; }
+
+#worlds-list > p {
+  color: #c8c8c8 !important;
+  text-shadow: 1px 1px 0 #000;
+  font-size: 0.72rem !important;
+  padding: 18px 16px !important;
+  text-align: center;
+}
+
+.world-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  cursor: default;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  transition: background 80ms;
+}
+.world-item:last-child { border-bottom: none; }
+.world-item:hover      { background: rgba(255, 255, 255, 0.10); }
+
+.world-item__info {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.world-item__name {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.48rem, 1.1vw, 0.62rem);
+  color: #fff;
+  text-shadow: 1px 1px 0 #000;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.world-item__meta {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.36rem, 0.85vw, 0.46rem);
+  color: #aaa;
+  text-shadow: 1px 1px 0 #000;
+  white-space: nowrap;
+}
+.world-item__actions {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.wm-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: center;
+  flex-wrap: wrap;
+  width: 100%;
+  margin-top: 2px;
+}
+
+body.wm-active .mc-splash           { display: none !important; }
+body.wm-active .mc-edition-banner   { display: none !important; }
+body.wm-active .title-wrapper       { margin-bottom: 14px; }
+body.wm-active .mc-title            { font-size: clamp(1.5rem, 3.6vw, 2.5rem); }
 
 /* ══════════════════════════════════════════════════════════════════
-   🎒  INVENTORY OVERLAY — Sistema de inventario Creative Mode
-   ══════════════════════════════════════════════════════════════════
-   Jerarquía de z-index en VibeCraft:
-     200 — HUD elementos (crosshair, hud, block-info, state)
-     300 — #overlay (menú de pausa)
-     400 — #dev-tools
-     500 — #main-menu
-     600 — #inventory-overlay  ← este panel
-    1000 — #cursor-item        ← siempre encima de todo
-
-   Nota: El panel tiene z-index superior al menú principal (500) pero
-   el guard body.menu-active { display: none !important } evita que
-   aparezca fuera del contexto de juego.
+   🪟  MODALES MINECRAFT (#create-world-modal, #options-modal)
    ══════════════════════════════════════════════════════════════════ */
+@keyframes modalPop {
+  from { opacity: 0; transform: translateY(6px) scale(0.98); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
 
-/* ── Overlay: fondo oscuro semitransparente ──────────────────────── */
+.mc-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(4px);
+  cursor: default;
+}
+
+.mc-modal__panel {
+  width: min(470px, 92vw);
+  background: #2b2b2b;
+  background-image:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255,255,255,0.02) 0px, rgba(255,255,255,0.02) 2px,
+      transparent 2px, transparent 6px
+    );
+  border-style: solid;
+  border-width: 3px;
+  border-top-color:    #787878;
+  border-left-color:   #787878;
+  border-right-color:  #181818;
+  border-bottom-color: #181818;
+  outline: 2px solid #000;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
+  padding: 18px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: modalPop 140ms ease-out;
+}
+.mc-modal__panel--wide {
+  width: min(580px, 94vw);
+}
+
+.mc-modal__header {
+  padding-bottom: 10px;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.12);
+}
+
+.mc-modal__title {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: clamp(0.70rem, 1.6vw, 0.95rem);
+  color: #ffffff;
+  text-shadow: 2px 2px 0 #000;
+  text-align: center;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.opt-item--full {
+  grid-column: 1 / -1;
+}
+
+.mc-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.mc-field__label {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 0.52rem;
+  color: #cccccc;
+  text-shadow: 1px 1px 0 #000;
+}
+.mc-field__hint {
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  color: #aaaaaa;
+}
+
+.mc-gm-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.mc-gm-btn {
+  width: 100%;
+}
+.mc-gm-btn.active {
+  background-color: #4a7c3a;
+  border-top-color:    #82d46a;
+  border-left-color:   #82d46a;
+  border-right-color:  #24421a;
+  border-bottom-color: #24421a;
+  color: #ffffa0;
+}
+
+.mc-modal__actions {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+/* Options grid & sliders */
+.options-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px 18px;
+}
+@media (max-width: 520px) {
+  .options-grid { grid-template-columns: 1fr; }
+}
+
+.opt-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+.opt-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 0.48rem;
+  color: #e0e0e0;
+  text-shadow: 1px 1px 0 #000;
+}
+.opt-header span {
+  color: #ffff80;
+}
+
+.mc-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 16px;
+  background: #141414;
+  border: 2px solid #666;
+  outline: 1px solid #000;
+  cursor: pointer;
+}
+.mc-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 22px;
+  background: #8c8c8c;
+  border-style: solid;
+  border-width: 2px;
+  border-top-color: #d0d0d0;
+  border-left-color: #d0d0d0;
+  border-right-color: #3a3a3a;
+  border-bottom-color: #3a3a3a;
+  outline: 1px solid #000;
+  cursor: pointer;
+}
+.mc-slider::-webkit-slider-thumb:hover {
+  background: #9898c8;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   🎒  INVENTORY & CRAFTING OVERLAY
+   ══════════════════════════════════════════════════════════════════ */
 #inventory-overlay {
-  display: none;            /* oculto por defecto; JS lo pone en 'flex' */
+  display: none;
   position: fixed;
   inset: 0;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.62);
+  background: rgba(0, 0, 0, 0.65);
   z-index: 600;
   pointer-events: auto;
   cursor: default;
 }
 
-/* ── Panel central — estética MC: gris #c6c6c6 + bevel clásico ──── */
-/*
-   Anatomía del bevel (panel elevado):
-     top / left  → #ffffff (luz, aristas superiores)
-     right / bottom → #555555 (sombra, aristas inferiores)
-   Contorno exterior de 2px negro para el borde duro característico de MC.
-*/
 #inventory-panel {
   background: #c6c6c6;
-
-  /* Bevel elevado: luz top/left, sombra bottom/right */
   border-style: solid;
-  border-width: 2px;
+  border-width: 3px;
   border-top-color:    #ffffff;
   border-left-color:   #ffffff;
   border-right-color:  #555555;
   border-bottom-color: #555555;
-
-  /* Contorno exterior negro de 2px */
   outline: 2px solid #000000;
 
-  padding: 14px 16px 16px;
+  padding: 12px 16px 16px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 
-  /* Limitar altura para pantallas pequeñas */
-  max-height: 90vh;
+  max-height: 92vh;
   overflow-y: auto;
   overflow-x: hidden;
-
   image-rendering: pixelated;
   user-select: none;
-
-  /* Scrollbar estilo retro */
   scrollbar-width: thin;
   scrollbar-color: #888888 #aaaaaa;
 }
 
-#inventory-panel::-webkit-scrollbar       { width: 8px; }
-#inventory-panel::-webkit-scrollbar-track { background: #aaaaaa; border: 1px solid #999; }
-#inventory-panel::-webkit-scrollbar-thumb { background: #888888; border: 1px solid #555; }
-
-/* ── Título del panel ───────────────────────────────────────────── */
-.inv-panel-title {
-  font-family: 'Courier New', monospace;
-  font-size: 13px;
-  font-weight: bold;
-  color: #3c3c3c;
-  letter-spacing: 0.04em;
-  margin-bottom: 2px;
-  text-shadow: 1px 1px 0 rgba(255,255,255,0.50);
+.inv-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-/* ── Etiqueta de sección ────────────────────────────────────────── */
+.inv-panel-title {
+  font-family: 'Press Start 2P', 'Courier New', monospace;
+  font-size: 11px;
+  color: #3a3a3a;
+  letter-spacing: 0.03em;
+  text-shadow: 1px 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+.inv-close-btn {
+  background: #8b8b8b;
+  color: #fff;
+  font-family: 'Courier New', monospace;
+  font-weight: bold;
+  font-size: 13px;
+  width: 24px;
+  height: 24px;
+  border-style: solid;
+  border-width: 2px;
+  border-top-color: #d8d8d8;
+  border-left-color: #d8d8d8;
+  border-right-color: #444;
+  border-bottom-color: #444;
+  cursor: pointer;
+}
+.inv-close-btn:hover { background: #a84848; }
+
 .inv-section-label {
   font-family: 'Courier New', monospace;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: bold;
   color: #3c3c3c;
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  text-shadow: 1px 1px 0 rgba(255,255,255,0.45);
+  text-shadow: 1px 1px 0 rgba(255, 255, 255, 0.45);
 }
 
-/* ══════════════════════════════════════════════════════════════════
-   📦  SLOTS DE INVENTARIO — .inv-slot
-   ──────────────────────────────────────────────────────────────────
-   Anatomía del slot (hundido):
-     top / left  → #373737 (sombra, da efecto de profundidad)
-     right / bottom → #d4d4d4 (luz, completa el bevel invertido)
-   Este bevel INVERSO al del panel hace que los slots parezcan
-   hoyos dentro de la superficie de piedra — comportamiento idéntico
-   al inventario original de Minecraft.
-   ══════════════════════════════════════════════════════════════════ */
+/* Creative toolbar: tabs + search */
+.creative-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.creative-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+.inv-tab {
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: bold;
+  padding: 4px 8px;
+  background: #9a9a9a;
+  color: #222;
+  border-style: solid;
+  border-width: 2px;
+  border-top-color: #d8d8d8;
+  border-left-color: #d8d8d8;
+  border-right-color: #555;
+  border-bottom-color: #555;
+  cursor: pointer;
+}
+.inv-tab:hover { background: #b0b0c8; }
+.inv-tab.active {
+  background: #c6c6c6;
+  color: #000;
+  border-top-color: #ffffff;
+  border-left-color: #ffffff;
+  border-bottom-color: #c6c6c6;
+}
 
-/* ── Slot genérico ──────────────────────────────────────────────── */
+.inv-search {
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  padding: 4px 8px;
+  background: #2b2b2b;
+  color: #ffffff;
+  border-style: solid;
+  border-width: 2px;
+  border-top-color: #111;
+  border-left-color: #111;
+  border-right-color: #e0e0e0;
+  border-bottom-color: #e0e0e0;
+  outline: none;
+  width: 100%;
+}
+
+/* Slots */
 .inv-slot {
   width: 44px;
   height: 44px;
@@ -743,140 +1300,128 @@ body.wm-active .mc-version { display: none !important; }
   position: relative;
   image-rendering: pixelated;
   box-sizing: border-box;
-
-  /* Fondo oscuro del hueco */
   background: #8b8b8b;
-
-  /* Bevel hundido */
   border-style: solid;
   border-width: 2px;
   border-top-color:    #373737;
   border-left-color:   #373737;
-  border-right-color:  #d4d4d4;
-  border-bottom-color: #d4d4d4;
-
-  transition: background 80ms;
+  border-right-color:  #ffffff;
+  border-bottom-color: #ffffff;
+  transition: background 60ms;
 }
+.inv-slot:hover  { background: #a2a2a2; }
+.inv-slot:active { background: #787878; }
 
-.inv-slot:hover {
-  background: #9e9e9e;
-}
-
-.inv-slot:active {
-  background: #7a7a7a;
-}
-
-/* Canvas del icono dentro del slot */
 .inv-slot canvas {
   width: 36px;
   height: 36px;
   display: block;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-  pointer-events: none;    /* los clics pasan al slot contenedor */
+  pointer-events: none;
 }
 
-/* ── Variante: slot del Catálogo Creativo ───────────────────────── */
-/*
-   El cursor "crosshair" indica visualmente que el slot es una fuente
-   infinita (drag sin consumo). El hover azulado es el lenguaje visual
-   de "selección creativa" (igual que en el inventario creativo de MC).
-*/
-.inv-slot--catalog {
-  cursor: crosshair;
+.inv-slot--catalog { cursor: crosshair; }
+.inv-slot--catalog:hover { background: #9898c0; }
+
+.inv-slot--output {
+  width: 52px;
+  height: 52px;
+  background: #8b8b8b;
+  border-width: 3px;
+}
+.inv-slot--output.has-result {
+  background: #7ca87c;
+}
+.inv-slot--output.has-result:hover {
+  background: #8ec08e;
 }
 
-.inv-slot--catalog:hover {
-  background: #9898b8;   /* tinte azul-gris al hovear el catálogo */
-}
-
-.inv-slot--catalog:active {
-  background: #7878a0;
-}
-
-/* ── Grid del Catálogo Creativo ────────────────────────────────── */
-/*
-   9 columnas fijas de 44px + gap de 2px.
-   max-height limita a ~2 filas + scroll para catálogos grandes.
-   El fondo y bevel propios dan el look de "caja hundida" en el panel.
-*/
 #creative-catalog {
   display: grid;
   grid-template-columns: repeat(9, 44px);
   gap: 2px;
-
-  /* Altura visible: ~3 filas (3 * 44 + 2 * 2 = 136) + scroll */
-  max-height: 140px;
+  max-height: 186px;
   overflow-y: auto;
   overflow-x: hidden;
-
   padding: 2px;
-
-  /* Caja hundida (bevel invertido al panel) */
   background: #7a7a7a;
   border-style: solid;
   border-width: 2px;
   border-top-color:    #373737;
   border-left-color:   #373737;
-  border-right-color:  #d4d4d4;
-  border-bottom-color: #d4d4d4;
-
+  border-right-color:  #ffffff;
+  border-bottom-color: #ffffff;
   scrollbar-width: thin;
-  scrollbar-color: #666666 #888888;
+  scrollbar-color: #555 #888;
 }
 
-#creative-catalog::-webkit-scrollbar       { width: 6px; }
-#creative-catalog::-webkit-scrollbar-track { background: #888888; }
-#creative-catalog::-webkit-scrollbar-thumb { background: #666666; border: 1px solid #444; }
+/* Crafting area (2x2 & 3x3) */
+.crafting-area {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 6px;
+  background: #b8b8b8;
+  border-style: solid;
+  border-width: 2px;
+  border-top-color: #888;
+  border-left-color: #888;
+  border-right-color: #e6e6e6;
+  border-bottom-color: #e6e6e6;
+}
 
-/* ── Grid de Inventario principal (slots 9-35, 9x3) ─────────────── */
+.craft-grid {
+  display: grid;
+  gap: 2px;
+}
+.craft-grid--2x2 { grid-template-columns: repeat(2, 44px); }
+.craft-grid--3x3 { grid-template-columns: repeat(3, 44px); }
+
+.craft-arrow {
+  font-size: 26px;
+  color: #4a4a4a;
+  font-weight: bold;
+  text-shadow: 1px 1px 0 rgba(255,255,255,0.5);
+  user-select: none;
+}
+
+.craft-hints {
+  flex: 1;
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  color: #333;
+  line-height: 1.45;
+  max-height: 136px;
+  overflow-y: auto;
+  padding-left: 6px;
+  border-left: 2px solid #999;
+}
+.craft-hints strong { color: #111; }
+
 #inv-main-grid {
   display: grid;
   grid-template-columns: repeat(9, 44px);
   gap: 2px;
 }
 
-/* ── Separador entre inventario y hotbar ────────────────────────── */
-/*
-   La separación visual emula el borde de sección del inventario MC:
-   una ranura oscura arriba y un brillo tenue abajo,
-   haciendo que la tira del hotbar parezca un compartimento aparte.
-*/
 .inv-sep {
   height: 6px;
   background: #b8b8b8;
   border-top:    2px solid #8b8b8b;
-  border-bottom: 2px solid #d4d4d4;
+  border-bottom: 2px solid #e0e0e0;
   margin: 1px 0;
 }
 
-/* ── Strip del Hotbar en el panel (slots 0-8, 9x1) ──────────────── */
-/*
-   Este grid es la representación visual del hotbar del HUD dentro del
-   inventario. Los cambios aquí se propagan al hotbar del juego vía
-   handleInventorySlotClick() → buildHotbar() en ui.js.
-*/
 #inv-hotbar-grid {
   display: grid;
   grid-template-columns: repeat(9, 44px);
   gap: 2px;
 }
 
-/* ══════════════════════════════════════════════════════════════════
-   🖱️  CURSOR ITEM — Bloque "pegado" al ratón durante el drag
-   ══════════════════════════════════════════════════════════════════
-   Técnica:
-     • position: fixed  → coordenadas absolutas de viewport
-     • pointer-events: none → los clics atraviesan hacia los slots
-     • z-index: 1000    → por encima de absolutamente todo
-     • JS posiciona con: left = e.clientX - 20; top = e.clientY - 20
-       (offset de 20px centra el icono de 40px en el cursor)
-
-   El drop-shadow en el canvas da profundidad y distingue el ítem
-   flotante del fondo del panel de inventario.
-   ══════════════════════════════════════════════════════════════════ */
+/* ── CURSOR ITEM ───────────────────────────────────────────────── */
 #cursor-item {
-  display: none;           /* oculto por defecto; JS lo pone en 'block' */
+  display: none;
   position: fixed;
   width: 40px;
   height: 40px;
@@ -884,25 +1429,16 @@ body.wm-active .mc-version { display: none !important; }
   z-index: 1000;
   image-rendering: pixelated;
 }
-
 #cursor-item canvas {
   width: 40px;
   height: 40px;
   display: block;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
-  /* Sombra para destacar el ítem sobre cualquier fondo */
   filter: drop-shadow(2px 2px 2px rgba(0, 0, 0, 0.90));
 }
 
-/* ══════════════════════════════════════════════════════════════════
-   🎮  ESTADOS DE BODY CON INVENTARIO ABIERTO — body.inventory-active
-   ══════════════════════════════════════════════════════════════════
-   Cuando el inventario está abierto:
-     • El crosshair se oculta (no tiene sentido durante el drag)
-     • El hotbar del HUD se atenúa (está representado en el panel)
-     • El chat se oculta (interferiría con la interacción del inventario)
-   ══════════════════════════════════════════════════════════════════ */
+/* ── INVENTORY ACTIVE STATE ────────────────────────────────────── */
 body.inventory-active #crosshair      { display: none; }
-body.inventory-active #hotbar         { opacity: 0.4; pointer-events: none; }
+body.inventory-active #hud-bottom     { opacity: 0.35; pointer-events: none; }
 body.inventory-active #chat-container { opacity: 0; pointer-events: none; }

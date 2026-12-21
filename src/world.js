@@ -1,234 +1,77 @@
 // ═══════════════════════════════════════════════════════════════
-//  src/world.js  —  VibeCraft · Fase 4: Chunk-Level InstancedMesh
+//  src/world.js  —  VibeCraft · Voxel World, Biomes, AO & Lighting
 //
-//  ARQUITECTURA DE ESTA FASE:
-//  ─────────────────────────────────────────────────────────────
-//  ANTES  │  Un array global _instancedMeshes contenía los
-//         │  InstancedMeshes de TODO el mundo visible.
-//         │  rebuildWorldMeshes() iteraba O(blockMap.size) bloques
-//         │  cada vez que se cargaba cualquier chunk.
-//         │  Con RENDER_DISTANCE=6 → 13×13=169 chunks activos
-//         │  → hasta 169 × ~700 bloques = ~118.000 iteraciones
-//         │  por rebuild. Causa de los stutters.
-//
-//  AHORA  │  _chunkMeshes: Map<"cx,cz", { ims, torches }>
-//         │  Cada entrada almacena los InstancedMeshes de UN chunk.
-//         │  buildChunkMesh(cx, cz) itera solo los 16×16×64 = 16.384
-//         │  posibles posiciones de ese chunk → ~100× más rápido.
-//         │  updateChunks() genera y meshea 1 chunk por frame →
-//         │  trabajo perfectamente repartido, sin spikes de CPU.
-//
-//  GESTIÓN DE TORCHES:
-//    Las antorchas siguen siendo THREE.Mesh individuales añadidas
-//    a escena en addBlock(). buildChunkMesh() las recoge en
-//    entry.torches para poder controlar su visibilidad cuando
-//    el chunk se descarga visualmente.
-//
-//  DESCARGA VISUAL:
-//    Cuando un chunk sale del radio de render, sus InstancedMeshes
-//    se retiran de escena y se libera su memoria GPU (.dispose()).
-//    Los bloques en blockMap NO se eliminan: persisten en RAM para
-//    ser meshados de nuevo si el jugador regresa al área.
-//    Las antorchas se ocultan (visible=false) sin destruirse.
-//
-//  OCCLUSION CULLING:
-//    isBlockOccluded() consulta blockMap globalmente, por lo que
-//    funciona correctamente con vecinos en chunks adyacentes.
+//  • Per-face BufferGeometry chunk meshing with:
+//      - Minecraft smooth per-vertex Ambient Occlusion (4-level + quad flip)
+//      - Directional face shading (+Y 1.0, ±Z 0.82, ±X 0.68, -Y 0.50)
+//      - Baked voxel block light from torches, glowstone, lava, redstone_ore
+//        (ZERO unbounded THREE.PointLights!)
+//      - Cross-quad geometry for tall_grass & flowers
+//      - Fluid step faces between different water/lava levels
+//  • Deterministic biome worldgen (plains, forest, desert, taiga,
+//    mountains, snowy_peaks), SEA_LEVEL=2, beaches, ores, caves,
+//    bedrock at y=-64, deterministic trees/cacti/flora.
+//  • Delta tracking (_worldDeltas) for instant V2 saves & multiplayer sync.
+//  • O(1) queued leaf decay & active-set water/lava fluid simulation.
 // ═══════════════════════════════════════════════════════════════
 
 import * as THREE from 'three';
-import { CONFIG } from './config.js';
+import { CONFIG, SETTINGS } from './config.js';
 import { createNoise2D, createNoise3D } from 'https://unpkg.com/simplex-noise@4.0.1/dist/esm/simplex-noise.js';
+import {
+  BLOCKS,
+  resolveBlockId,
+  getBlockDef,
+  isSolidBlock,
+  isTransparentBlock,
+  isLiquidBlock,
+  isBreakableBlock,
+  isCrossMeshBlock,
+  isLogBlock,
+  isLeafBlock,
+} from './blocks.js';
+import { MATERIALS, CHUNK_MATERIALS, IS_MULTI_FACE } from './textures.js';
+
+export { MATERIALS };
 
 let _scene = null;
 export function initWorld(scene) { _scene = scene; }
 
-// ═══════════════════════════════════════════════════════════════
-//  HELPERS DE TEXTURA
-// ═══════════════════════════════════════════════════════════════
-
-function makeTexture(size, fn) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  fn(canvas.getContext('2d'), size, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestMipmapNearestFilter;
-  return tex;
-}
-
-function noiseFill(ctx, x0, y0, w, h, palette) {
-  for (let y = y0; y < y0 + h; y++)
-    for (let x = x0; x < x0 + w; x++) {
-      ctx.fillStyle = palette[(Math.random() * palette.length) | 0];
-      ctx.fillRect(x, y, 1, 1);
-    }
-}
-
-const S = 16;
-
-const texGrassTop = makeTexture(S, (ctx, w, h) => {
-  noiseFill(ctx, 0, 0, w, h, ['#5d8a3c','#4a7a2b','#6a9a49','#52803a','#3d6a2b']);
-});
-const texGrassSide = makeTexture(S, (ctx, w, h) => {
-  noiseFill(ctx, 0, 0, w, h, ['#8B5E3C','#7a4d2b','#9a6e4c','#6a3d1c']);
-  noiseFill(ctx, 0, 0, w, 4, ['#5d8a3c','#4a7a2b','#6a9a49','#52803a']);
-});
-const texDirt = makeTexture(S, (ctx, w, h) => {
-  noiseFill(ctx, 0, 0, w, h, ['#8B5E3C','#7a4d2b','#9a6e4c','#6a3d1c','#a07040']);
-});
-const texStone = makeTexture(S, (ctx, w, h) => {
-  noiseFill(ctx, 0, 0, w, h, ['#888','#7a7a7a','#969696','#6e6e6e','#a0a0a0']);
-  for (let i = 0; i < 6; i++) {
-    ctx.fillStyle = '#505050';
-    ctx.fillRect((Math.random() * (w - 1)) | 0, (Math.random() * (h - 2)) | 0, 1, 2);
-  }
-});
-const texWood = makeTexture(S, (ctx, w, h) => {
-  noiseFill(ctx, 0, 0, w, h, ['#8B6340','#7a5230','#9a7352','#6e4828','#a07848']);
-  for (let x = 0; x < w; x += 4) {
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';
-    ctx.fillRect(x, 0, 1, h);
-  }
-  ctx.fillStyle = 'rgba(0,0,0,0.14)';
-  ctx.fillRect(0, 0, w, 2);
-  ctx.fillRect(0, h - 2, w, 2);
-});
-const texLeaves = makeTexture(S, (ctx, w, h) => {
-  // 1. Solid base coat — all pixels start at alpha = 1 (hex colours = fully opaque)
-  noiseFill(ctx, 0, 0, w, h, ['#2d6e1e','#1f5214','#3a7e28','#255c18','#4a8a32']);
-
-  // 2. Bright highlight specks — higher opacity so they read through the canopy
-  for (let i = 0; i < 14; i++) {
-    ctx.fillStyle = 'rgba(110,210,60,0.8)';
-    ctx.fillRect((Math.random() * (w - 2)) | 0, (Math.random() * (h - 2)) | 0, 2, 2);
-  }
-
-  // 3. Punch fully-transparent holes (alpha = 0) for alphaTest: 0.5 to discard.
-  //    clearRect writes alpha = 0 unconditionally, bypassing the compositing mode —
-  //    the only Canvas 2D op that guarantees absolute transparency on existing pixels.
-  for (let i = 0; i < 50; i++) {
-    ctx.clearRect((Math.random() * w) | 0, (Math.random() * h) | 0, 1, 1);
-  }
-});
-const texSand = makeTexture(S, (ctx, w, h) => {
-  noiseFill(ctx, 0, 0, w, h, ['#DDD06A','#ccc060','#e8da78','#c8b850','#d4ca64']);
-  for (let i = 0; i < 22; i++) {
-    ctx.fillStyle = 'rgba(90,70,0,0.14)';
-    ctx.fillRect((Math.random() * w) | 0, (Math.random() * h) | 0, 1, 1);
-  }
-});
-const texGlass = makeTexture(S, (ctx, w, h) => {
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = 'rgba(180,220,242,0.30)';
-  ctx.fillRect(0, 0, w, h);
-  ctx.fillStyle = 'rgba(255,255,255,0.80)';
-  ctx.fillRect(0, 0, w, 1);
-  ctx.fillRect(0, 0, 1, h);
-  ctx.fillStyle = 'rgba(200,235,255,0.50)';
-  ctx.fillRect(0, h - 1, w, 1);
-  ctx.fillRect(w - 1, 0, 1, h);
-  ctx.fillStyle = 'rgba(255,255,255,0.95)';
-  ctx.fillRect(1, 1, 3, 3);
-});
-const texWater = makeTexture(S, (ctx, w, h) => {
-  ctx.clearRect(0, 0, w, h);
-  ctx.fillStyle = 'rgba(30,90,180,0.60)';
-  ctx.fillRect(0, 0, w, h);
-  for (let i = 0; i < 30; i++) {
-    ctx.fillStyle = `rgba(${20 + (Math.random() * 40) | 0},${70 + (Math.random() * 60) | 0},${160 + (Math.random() * 60) | 0},0.55)`;
-    ctx.fillRect((Math.random() * w) | 0, (Math.random() * h) | 0, 1, 1);
-  }
-  ctx.fillStyle = 'rgba(120,200,255,0.30)';
-  ctx.fillRect(0, 0, w, 2);
-  ctx.fillStyle = 'rgba(255,255,255,0.18)';
-  ctx.fillRect((w / 2 - 2) | 0, (h / 2 - 1) | 0, 4, 2);
-});
-const texTorchStick = makeTexture(S, (ctx, w, h) => {
-  noiseFill(ctx, 0, 0, w, h, ['#5a2e0c','#6b3a1f','#4a2008','#7a4828']);
-  ctx.fillStyle = 'rgba(255,180,80,0.15)';
-  ctx.fillRect((w / 2 - 1) | 0, 0, 2, h);
-});
-
-// ═══════════════════════════════════════════════════════════════
-//  GEOMETRIA Y MATERIALES
-// ═══════════════════════════════════════════════════════════════
-
 export const BLOCK_GEO = new THREE.BoxGeometry(1, 1, 1);
-
-export const MATERIALS = {
-  grass: [
-    new THREE.MeshLambertMaterial({ map: texGrassSide }),
-    new THREE.MeshLambertMaterial({ map: texGrassSide }),
-    new THREE.MeshLambertMaterial({ map: texGrassTop  }),
-    new THREE.MeshLambertMaterial({ map: texDirt      }),
-    new THREE.MeshLambertMaterial({ map: texGrassSide }),
-    new THREE.MeshLambertMaterial({ map: texGrassSide }),
-  ],
-  dirt:   Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({ map: texDirt   })),
-  stone:  Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({ map: texStone  })),
-  wood:   Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({ map: texWood   })),
-  leaves: Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({
-    map: texLeaves,
-    alphaTest: 0.5,
-    side: THREE.DoubleSide,
-    // Polygon offset shifts the depth value of leaf fragments slightly toward the camera
-    // before the Z-buffer write. This breaks the depth tie between coplanar faces of
-    // adjacent leaf blocks — the GPU no longer flips the depth winner frame-to-frame.
-    // factor: -1 scales the bias by the fragment's slope (handles oblique angles).
-    // units:  -1 adds a fixed minimum bias (handles head-on, slope ≈ 0 views).
-    polygonOffset      : true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits : -1,
-  })),
-  sand:   Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({ map: texSand   })),
-  glass:  Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({
-    map: texGlass, transparent: true, opacity: 0.55, depthWrite: false,
-  })),
-  water: Array.from({ length: 6 }, () => new THREE.MeshLambertMaterial({
-    map: texWater, transparent: true, opacity: 0.7,
-    side: THREE.DoubleSide, depthWrite: false,
-  })),
-  torch: [
-    new THREE.MeshLambertMaterial({ map: texTorchStick }),
-    new THREE.MeshLambertMaterial({ map: texTorchStick }),
-    new THREE.MeshBasicMaterial  ({ color: 0xffdd33    }),
-    new THREE.MeshLambertMaterial({ color: 0x3a1a04    }),
-    new THREE.MeshLambertMaterial({ map: texTorchStick }),
-    new THREE.MeshLambertMaterial({ map: texTorchStick }),
-  ],
-};
+const _TORCH_GEO = new THREE.BoxGeometry(0.18, 0.62, 0.18);
 
 // ═══════════════════════════════════════════════════════════════
-//  ALMACEN DEL MUNDO
+//  WORLD STATE & CONSTANTS
 // ═══════════════════════════════════════════════════════════════
 
 export const blockMap = new Map();
 
-const TRANSPARENT_TYPES = new Set(['glass', 'leaves', 'torch', 'water']);
-const INSTANCED_TYPES   = ['grass', 'dirt', 'stone', 'wood', 'leaves', 'sand', 'glass', 'water'];
+const _chunkMeshes       = new Map(); // "cx,cz" -> { ims: THREE.Mesh[], torches: THREE.Mesh[] }
+const _generatedChunks   = new Set(); // "cx,cz"
+const _chunkMinYGenerated = new Map();
+const _worldDeltas       = new Map(); // "x,y,z" -> { x, y, z, type: string|null, normal: {x,y,z}|null }
+const _lightSources      = new Map(); // "x,y,z" -> { x, y, z, light: number }
+const _activeFluids      = new Set(); // "x,y,z"
+const _leafDecayQueue    = [];
+const _leafDecaySet      = new Set();
 
-// ── Chunk-Level Mesh Storage ──────────────────────────────────────
-//  Key  : "cx,cz"
-//  Value: { ims: THREE.InstancedMesh[], torches: THREE.Mesh[] }
-//    ims     → InstancedMeshes de bloques sólidos (se crean/destruyen
-//               en buildChunkMesh)
-//    torches → referencias a los THREE.Mesh de antorchas ya existentes
-//               en escena (no se destruyen aquí, solo se muestran/ocultan)
-const _chunkMeshes = new Map();
-
-const _matrix = new THREE.Matrix4();
-const _scaleV = new THREE.Vector3();
-const _posV   = new THREE.Vector3();
-const _quatI  = new THREE.Quaternion();
-
-// Rango vertical escaneado para buildChunkMesh.
-// El mundo ahora soporta subsuelo profundo: y ∈ [-64, 64].
+const SEA_LEVEL  = 2;
 const Y_SCAN_MIN = -64;
 const Y_SCAN_MAX = 64;
 
+let _noiseSeed  = Math.random();
+let _seedInt    = Math.round(_noiseSeed * 0xffffffff) >>> 0;
+let _noise2D    = null;
+let _noise3D    = null;
+let _lastChunkX = null;
+let _lastChunkZ = null;
+let _fluidTick  = 0;
+
 const blockKey = (x, y, z) => `${x},${y},${z}`;
-const chunkKey = (cx, cz)   => `${cx},${cz}`;
+const chunkKey = (cx, cz)  => `${cx},${cz}`;
+
+// Initialize noise with default seed
+setNoiseSeed(_noiseSeed);
 
 export const hasBlock = (x, y, z) => blockMap.has(blockKey(x, y, z));
 export const getBlock = (x, y, z) => blockMap.get(blockKey(x, y, z)) ?? null;
@@ -238,44 +81,15 @@ export function getBlockType(x, y, z) {
   return data ? data.type : null;
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  ESTADO DEL SISTEMA DE CHUNKS
-//  ─────────────────────────────────────────────────────────────
-//  _noise2D          — instancia Simplex compartida por todos los
-//                      chunks del mundo. Nueva instancia = nuevo terreno.
-//  _generatedChunks  — Set<"cx,cz"> de chunks cuyo terreno ya fue
-//                      insertado en blockMap. Evita regenerar.
-//  _lastChunkX/Z     — chunk del jugador según el último frame en que
-//                      updateChunks() se ejecutó (usado por helpers).
-// ═══════════════════════════════════════════════════════════════
+export function getNoiseSeed() {
+  return _noiseSeed;
+}
 
-let _noise2D           = createNoise2D();
-let _noise3D           = createNoise3D();
-const _generatedChunks = new Set();
-const _chunkMinYGenerated = new Map();
-let _lastChunkX        = null;
-let _lastChunkZ        = null;
-
-/**
- * resetChunks — Reinicia el sistema de chunks para un mundo nuevo.
- *   • Nueva semilla de ruido → terreno diferente.
- *   • Descarga todas las mallas visuales y limpia los Sets de estado.
- *   • El siguiente updateChunks() regenerará el terreno desde cero.
- */
-/**
- * setNoiseSeed — Inicializa el generador de ruido con una semilla
- * determinista compartida por el servidor. Debe llamarse ANTES del
- * primer updateChunks() para que todos los clientes generen el
- * mismo terreno. Acepta un número float [0,1] (Math.random()).
- *
- * Mecanismo: simplex-noise@4 acepta un PRNG en lugar del Math.random
- * global. Construimos uno con un LCG simple seeded con el valor del
- * servidor — liviano, sin dependencias adicionales.
- */
 export function setNoiseSeed(seed) {
-  // LCG (Linear Congruential Generator) seeded — reproducible en todos
-  // los clientes con la misma semilla del servidor.
-  let s = Math.round(seed * 0xffffffff) >>> 0;  // uint32
+  const num = Number(seed);
+  _noiseSeed = Number.isFinite(num) ? num : 0.42;
+  let s = Math.round(_noiseSeed * 0xffffffff) >>> 0;
+  _seedInt = s || 1;
   const prng = () => {
     s = (Math.imul(1664525, s) + 1013904223) >>> 0;
     return s / 0x100000000;
@@ -284,101 +98,201 @@ export function setNoiseSeed(seed) {
   _noise3D = createNoise3D(prng);
 }
 
+// ── Deterministic Integer Coordinate Hashes (NO Math.random!) ───
+function hash2D(x, z, salt = 0) {
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(z | 0, 668265263) + Math.imul(salt | 0, 1442695041) + _seedInt) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function hash3D(x, y, z, salt = 0) {
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 1274126177) + Math.imul(z | 0, 668265263) + Math.imul(salt | 0, 1442695041) + _seedInt) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  FACE DEFINITIONS, DIRECTIONAL SHADING & PRECOMPUTED AO OFFSETS
+// ═══════════════════════════════════════════════════════════════
+
+const AO_CURVE = [0.52, 0.70, 0.85, 1.00];
+
+// Directional face brightness: top 1.0, N/S 0.82, E/W 0.68, bottom 0.50
+const FACE_DEFS = [
+  { dir: [-1,  0,  0], slot: 1, shade: 0.68, // -X (West)
+    corners: [[-0.5, 0.5,-0.5],[-0.5,-0.5,-0.5],[-0.5, 0.5, 0.5],[-0.5,-0.5, 0.5]],
+    uvs: [[0,1],[0,0],[1,1],[1,0]] },
+  { dir: [ 1,  0,  0], slot: 0, shade: 0.68, // +X (East)
+    corners: [[ 0.5, 0.5, 0.5],[ 0.5,-0.5, 0.5],[ 0.5, 0.5,-0.5],[ 0.5,-0.5,-0.5]],
+    uvs: [[0,1],[0,0],[1,1],[1,0]] },
+  { dir: [ 0, -1,  0], slot: 3, shade: 0.50, // -Y (Bottom)
+    corners: [[ 0.5,-0.5, 0.5],[-0.5,-0.5, 0.5],[ 0.5,-0.5,-0.5],[-0.5,-0.5,-0.5]],
+    uvs: [[1,0],[0,0],[1,1],[0,1]] },
+  { dir: [ 0,  1,  0], slot: 2, shade: 1.00, // +Y (Top)
+    corners: [[-0.5, 0.5, 0.5],[ 0.5, 0.5, 0.5],[-0.5, 0.5,-0.5],[ 0.5, 0.5,-0.5]],
+    uvs: [[1,0],[0,0],[1,1],[0,1]] },
+  { dir: [ 0,  0, -1], slot: 5, shade: 0.82, // -Z (North)
+    corners: [[ 0.5,-0.5,-0.5],[-0.5,-0.5,-0.5],[ 0.5, 0.5,-0.5],[-0.5, 0.5,-0.5]],
+    uvs: [[0,0],[1,0],[0,1],[1,1]] },
+  { dir: [ 0,  0,  1], slot: 4, shade: 0.82, // +Z (South)
+    corners: [[-0.5,-0.5, 0.5],[ 0.5,-0.5, 0.5],[-0.5, 0.5, 0.5],[ 0.5, 0.5, 0.5]],
+    uvs: [[0,0],[1,0],[0,1],[1,1]] },
+];
+
+// Precompute the 3 AO neighbor offsets (side1, side2, corner) for each face & corner
+for (const fd of FACE_DEFS) {
+  const [dx, dy, dz] = fd.dir;
+  fd.aoOffsets = fd.corners.map(([cx, cy, cz]) => {
+    const sx = cx > 0 ? 1 : -1;
+    const sy = cy > 0 ? 1 : -1;
+    const sz = cz > 0 ? 1 : -1;
+    if (dx !== 0) {
+      return [
+        dx, sy, 0,
+        dx, 0, sz,
+        dx, sy, sz,
+      ];
+    } else if (dy !== 0) {
+      return [
+        sx, dy, 0,
+        0, dy, sz,
+        sx, dy, sz,
+      ];
+    } else {
+      return [
+        sx, 0, dz,
+        0, sy, dz,
+        sx, sy, dz,
+      ];
+    }
+  });
+}
+
+// Cross-quad geometry (2 intersecting diagonal quads) for tall_grass & flowers
+const CROSS_R = 0.35;
+const CROSS_QUADS = [
+  {
+    corners: [
+      [-CROSS_R, -0.5, -CROSS_R],
+      [ CROSS_R, -0.5,  CROSS_R],
+      [-CROSS_R,  0.42, -CROSS_R],
+      [ CROSS_R,  0.42,  CROSS_R],
+    ],
+    uvs: [[0, 0], [1, 0], [0, 1], [1, 1]],
+  },
+  {
+    corners: [
+      [-CROSS_R, -0.5,  CROSS_R],
+      [ CROSS_R, -0.5, -CROSS_R],
+      [-CROSS_R,  0.42,  CROSS_R],
+      [ CROSS_R,  0.42, -CROSS_R],
+    ],
+    uvs: [[0, 0], [1, 0], [0, 1], [1, 1]],
+  },
+];
+
+// ═══════════════════════════════════════════════════════════════
+//  VOXEL LIGHT HELPERS
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * Returns baked block light level (0..15) at integer voxel (x, y, z)
+ * from nearby light-emitting blocks (torch, glowstone, lava, redstone_ore).
+ */
+export function getBlockLight(x, y, z) {
+  if (_lightSources.size === 0) return 0;
+  let maxL = 0;
+  for (const src of _lightSources.values()) {
+    const dist = Math.abs(src.x - x) + Math.abs(src.y - y) + Math.abs(src.z - z);
+    if (dist < src.light) {
+      const lvl = src.light - dist;
+      if (lvl > maxL) {
+        maxL = lvl;
+        if (maxL >= 15) return 15;
+      }
+    }
+  }
+  return maxL;
+}
+
+function _sampleLocalLight(x, y, z, localLights) {
+  if (localLights.length === 0) return 0;
+  let maxL = 0;
+  for (let i = 0; i < localLights.length; i++) {
+    const src = localLights[i];
+    const dist = Math.abs(src.x - x) + Math.abs(src.y - y) + Math.abs(src.z - z);
+    if (dist < src.light) {
+      const lvl = src.light - dist;
+      if (lvl > maxL) {
+        maxL = lvl;
+        if (maxL >= 15) return 15;
+      }
+    }
+  }
+  return maxL;
+}
+
+function _occludesAO(x, y, z) {
+  const d = blockMap.get(blockKey(x, y, z));
+  return d && d.occludesAO ? 1 : 0;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  CHUNK VISUAL MANAGEMENT & MESHING
+// ═══════════════════════════════════════════════════════════════
+
+function _unloadChunkVisuals(key, entry) {
+  for (const m of entry.ims) {
+    m.removeFromParent();
+    m.geometry.dispose();
+  }
+  for (const tm of entry.torches) {
+    tm.visible = false;
+  }
+  _chunkMeshes.delete(key);
+}
+
 export function resetChunks() {
-  // Descargar y liberar todas las mallas visuales
-  for (const [key, entry] of _chunkMeshes) _unloadChunkVisuals(key, entry);
+  for (const [key, entry] of Array.from(_chunkMeshes)) {
+    _unloadChunkVisuals(key, entry);
+  }
   _generatedChunks.clear();
   _chunkMinYGenerated.clear();
   _lastChunkX = null;
   _lastChunkZ = null;
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  OCCLUSION CULLING
-//  ─────────────────────────────────────────────────────────────
-//  Consulta blockMap globalmente → funciona correctamente con
-//  vecinos en chunks adyacentes sin ningún cambio adicional.
-// ═══════════════════════════════════════════════════════════════
+function _rebuildAffectedChunks(x, z, lightRadius = 0) {
+  const CS = CONFIG.CHUNK_SIZE;
+  const cx = Math.floor(x / CS);
+  const cz = Math.floor(z / CS);
+  const toRebuild = new Set([chunkKey(cx, cz)]);
 
-const NEIGHBOR_OFFSETS = [
-  [ 1, 0, 0], [-1, 0, 0],
-  [ 0, 1, 0], [ 0,-1, 0],
-  [ 0, 0, 1], [ 0, 0,-1],
-];
+  const lx = ((x % CS) + CS) % CS;
+  const lz = ((z % CS) + CS) % CS;
 
-// ═══════════════════════════════════════════════════════════════
-//  FACE_DEFS — Definiciones de las 6 caras de un voxel
-//  ─────────────────────────────────────────────────────────────
-//  Basado en el manual oficial de Three.js (voxel geometry).
-//  • corners: 4 offsets de vértice desde el centro del bloque.
-//    Los valores son ±0.5; la posición final es (bx+cx, by+cy, bz+cz).
-//  • Orden de índices por quad: v0,v1,v2 y v2,v1,v3 (CCW front-face).
-//  • slot: índice en el array MATERIALS[type]
-//    (importa para grass, donde top/bottom/sides tienen texturas distintas).
-// ═══════════════════════════════════════════════════════════════
-const FACE_DEFS = [
-  { dir:[-1, 0, 0], slot:1, // izquierda −X
-    corners:[[-0.5, 0.5,-0.5],[-0.5,-0.5,-0.5],[-0.5, 0.5, 0.5],[-0.5,-0.5, 0.5]],
-    uvs:[[0,1],[0,0],[1,1],[1,0]] },
-  { dir:[ 1, 0, 0], slot:0, // derecha +X
-    corners:[[ 0.5, 0.5, 0.5],[ 0.5,-0.5, 0.5],[ 0.5, 0.5,-0.5],[ 0.5,-0.5,-0.5]],
-    uvs:[[0,1],[0,0],[1,1],[1,0]] },
-  { dir:[ 0,-1, 0], slot:3, // fondo −Y
-    corners:[[ 0.5,-0.5, 0.5],[-0.5,-0.5, 0.5],[ 0.5,-0.5,-0.5],[-0.5,-0.5,-0.5]],
-    uvs:[[1,0],[0,0],[1,1],[0,1]] },
-  { dir:[ 0, 1, 0], slot:2, // techo +Y
-    corners:[[-0.5, 0.5, 0.5],[ 0.5, 0.5, 0.5],[-0.5, 0.5,-0.5],[ 0.5, 0.5,-0.5]],
-    uvs:[[1,0],[0,0],[1,1],[0,1]] },
-  { dir:[ 0, 0,-1], slot:5, // trasera −Z
-    corners:[[ 0.5,-0.5,-0.5],[-0.5,-0.5,-0.5],[ 0.5, 0.5,-0.5],[-0.5, 0.5,-0.5]],
-    uvs:[[0,0],[1,0],[0,1],[1,1]] },
-  { dir:[ 0, 0, 1], slot:4, // frontal +Z
-    corners:[[-0.5,-0.5, 0.5],[ 0.5,-0.5, 0.5],[-0.5, 0.5, 0.5],[ 0.5, 0.5, 0.5]],
-    uvs:[[0,0],[1,0],[0,1],[1,1]] },
-];
+  // Neighbor chunks on border (covers exposed faces + AO corners)
+  const nearMinX = lx === 0 || (lightRadius > 0 && lx < lightRadius);
+  const nearMaxX = lx === CS - 1 || (lightRadius > 0 && (CS - 1 - lx) < lightRadius);
+  const nearMinZ = lz === 0 || (lightRadius > 0 && lz < lightRadius);
+  const nearMaxZ = lz === CS - 1 || (lightRadius > 0 && (CS - 1 - lz) < lightRadius);
 
-// ═══════════════════════════════════════════════════════════════
-//  _unloadChunkVisuals — INTERNO
-//  ─────────────────────────────────────────────────────────────
-//  Retira un chunk del grafo de escena y libera memoria GPU.
-//  • InstancedMeshes: removeFromParent() + dispose() → GPU liberada.
-//  • Torch meshes: visible=false (no se destruyen, su ciclo de vida
-//    pertenece a addBlock/removeBlock).
-//  • Elimina la entrada de _chunkMeshes.
-// ═══════════════════════════════════════════════════════════════
+  if (nearMinX && _chunkMeshes.has(chunkKey(cx - 1, cz))) toRebuild.add(chunkKey(cx - 1, cz));
+  if (nearMaxX && _chunkMeshes.has(chunkKey(cx + 1, cz))) toRebuild.add(chunkKey(cx + 1, cz));
+  if (nearMinZ && _chunkMeshes.has(chunkKey(cx, cz - 1))) toRebuild.add(chunkKey(cx, cz - 1));
+  if (nearMaxZ && _chunkMeshes.has(chunkKey(cx, cz + 1))) toRebuild.add(chunkKey(cx, cz + 1));
 
-function _unloadChunkVisuals(key, entry) {
-  for (const m of entry.ims) {
-    m.removeFromParent();
-    m.geometry.dispose();   // BufferGeometry único por chunk → liberar GPU
-    // Los materiales son compartidos globalmente → NO se disponen aquí
+  // Diagonal corners for smooth AO across chunk corners
+  if (lx === 0 && lz === 0 && _chunkMeshes.has(chunkKey(cx - 1, cz - 1))) toRebuild.add(chunkKey(cx - 1, cz - 1));
+  if (lx === 0 && lz === CS - 1 && _chunkMeshes.has(chunkKey(cx - 1, cz + 1))) toRebuild.add(chunkKey(cx - 1, cz + 1));
+  if (lx === CS - 1 && lz === 0 && _chunkMeshes.has(chunkKey(cx + 1, cz - 1))) toRebuild.add(chunkKey(cx + 1, cz - 1));
+  if (lx === CS - 1 && lz === CS - 1 && _chunkMeshes.has(chunkKey(cx + 1, cz + 1))) toRebuild.add(chunkKey(cx + 1, cz + 1));
+
+  for (const key of toRebuild) {
+    const [rcx, rcz] = key.split(',').map(Number);
+    buildChunkMesh(rcx, rcz);
   }
-  for (const tm of entry.torches) {
-    tm.visible = false;
-    if (tm.userData.pointLight) tm.userData.pointLight.visible = false;
-  }
-  _chunkMeshes.delete(key);
 }
-
-// ═══════════════════════════════════════════════════════════════
-//  buildChunkMesh — FASE 5: Per-Face BufferGeometry Culling
-//  ─────────────────────────────────────────────────────────────
-//  Para cada bloque del chunk comprueba individualmente las 6 caras.
-//  Solo se genera la geometría de las caras EXPUESTAS (vecino = aire
-//  o bloque transparente de distinto tipo). Las caras enterradas entre
-//  bloques sólidos se descartan → reducción drástica de triángulos.
-//
-//  SALIDA: Un THREE.Mesh con BufferGeometry por tipo de material
-//    activo en el chunk. Grass usa multi-material (grupos por cara)
-//    para aplicar texturas distintas en techo/suelo/laterales.
-//
-//  RAYCASTING: Los meshes llevan userData.isChunkMesh=true.
-//    interaction.js deriva las coordenadas del bloque a partir de
-//    hit.point y hit.face.normal (no se necesita instanceId).
-//
-//  VECINOS ENTRE CHUNKS: blockMap es global → los bloques en el
-//    borde del chunk comprueban correctamente al chunk adyacente.
-// ═══════════════════════════════════════════════════════════════
 
 export function buildChunkMesh(cx, cz) {
   if (!_scene) return;
@@ -390,30 +304,46 @@ export function buildChunkMesh(cx, cz) {
   const zStart = cz * CS;
   const zEnd   = zStart + CS;
 
-  // ── 1. Limpiar mallas anteriores de este chunk ───────────────────
+  // 1. Dispose old chunk visuals
   if (_chunkMeshes.has(key)) {
     const old = _chunkMeshes.get(key);
     for (const m of old.ims) {
       m.removeFromParent();
-      m.geometry.dispose();   // BufferGeometry único por chunk → liberar GPU
+      m.geometry.dispose();
     }
     _chunkMeshes.delete(key);
   }
 
-  // ── 2. Inicializar buffers de caras por tipo ─────────────────────
-  // 'grass': 6 buffers (uno por slot de material, para top/bottom/sides).
-  // Otros tipos: 1 buffer (todos los faces comparten el mismo material).
-  const makeBuf = () => ({ pos: [], nrm: [], uv: [], vcnt: 0 });
-  const faceData = {};
-  for (const type of INSTANCED_TYPES) {
-    faceData[type] = (type === 'grass')
-      ? Array.from({ length: 6 }, makeBuf)
-      : [makeBuf()];
+  // 2. Collect light sources influencing this chunk (fast O(1) skip when none)
+  const localLights = [];
+  if (_lightSources.size > 0) {
+    for (const src of _lightSources.values()) {
+      const r = src.light;
+      if (src.x >= xStart - r && src.x < xEnd + r && src.z >= zStart - r && src.z < zEnd + r) {
+        localLights.push(src);
+      }
+    }
+  }
+  const hasLights = localLights.length > 0;
+
+  // 3. Lazy per-type face buffers
+  const makeBuf = () => ({ pos: [], nrm: [], uv: [], col: [], idx: [], vcnt: 0 });
+  const faceData = new Map();
+
+  function getBuf(type, slot) {
+    let slots = faceData.get(type);
+    if (!slots) {
+      slots = IS_MULTI_FACE.has(type)
+        ? Array.from({ length: 6 }, makeBuf)
+        : [makeBuf()];
+      faceData.set(type, slots);
+    }
+    return IS_MULTI_FACE.has(type) ? slots[slot] : slots[0];
   }
 
-  // ── 3. Recorrer bloques del chunk y recoger caras expuestas ──────
   const torches = [];
 
+  // 4. Scan blocks in chunk and emit exposed faces
   for (let x = xStart; x < xEnd; x++) {
     for (let z = zStart; z < zEnd; z++) {
       for (let y = Y_SCAN_MIN; y <= Y_SCAN_MAX; y++) {
@@ -421,45 +351,120 @@ export function buildChunkMesh(cx, cz) {
         if (!data) continue;
 
         if (data.mesh) {
-          // Antorcha: asegurar visible y recoger referencia
           data.mesh.visible = true;
-          if (data.mesh.userData.pointLight)
-            data.mesh.userData.pointLight.visible = true;
           torches.push(data.mesh);
           continue;
         }
 
-        if (!INSTANCED_TYPES.includes(data.type)) continue;
         const type = data.type;
+        const def = BLOCKS[type];
+        if (!def) continue;
 
-        // Ajuste de altura para agua (waterLevel escala el tope del bloque)
-        const isWater = (type === 'water');
-        const yTop    = isWater ? y - 0.5 + (data.waterLevel / 8) * 0.9 : y + 0.5;
+        // ── Cross-Mesh (tall_grass, flowers) ──────────────────────
+        if (def.crossMesh) {
+          const buf = getBuf(type, 0);
+          const bl = hasLights ? _sampleLocalLight(x, y, z, localLights) / 15 : 0;
+          const r = 0.92 + bl * 0.65;
+          const g = 0.92 + bl * 0.55;
+          const b = 0.92 + bl * 0.35;
 
-        for (const fd of FACE_DEFS) {
-          // ── Regla de Oro: comprobar vecino en la dirección de la cara ─
-          // El vecino se busca en blockMap global → vecinos de chunks
-          // adyacentes se comprueban automáticamente sin lógica extra.
-          const neighb = blockMap.get(
-            blockKey(x + fd.dir[0], y + fd.dir[1], z + fd.dir[2])
-          );
-          // Cara OCULTA si el vecino es sólido, o es el mismo tipo transparente
-          if (neighb && (!TRANSPARENT_TYPES.has(neighb.type) || neighb.type === type)) continue;
+          for (let q = 0; q < CROSS_QUADS.length; q++) {
+            const cq = CROSS_QUADS[q];
+            const base = buf.vcnt;
+            for (let vi = 0; vi < 4; vi++) {
+              const [cx_off, cy_off, cz_off] = cq.corners[vi];
+              buf.pos.push(x + cx_off, y + cy_off, z + cz_off);
+              buf.nrm.push(0, 1, 0);
+              buf.uv.push(cq.uvs[vi][0], cq.uvs[vi][1]);
+              buf.col.push(r, g, b);
+            }
+            buf.idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
+            buf.vcnt += 4;
+          }
+          continue;
+        }
 
-          // ── Seleccionar buffer de destino ────────────────────────
-          const buf = (type === 'grass') ? faceData.grass[fd.slot] : faceData[type][0];
+        // ── Fluid height & step-face logic ────────────────────────
+        const isFluid  = def.liquid;
+        const maxLevel = 8;
+        let yTop = y + 0.5;
+        if (isFluid) {
+          const above = blockMap.get(blockKey(x, y + 1, z));
+          if (above && above.type === type) {
+            yTop = y + 0.5;
+          } else {
+            yTop = y - 0.5 + Math.min(1, (data.waterLevel || maxLevel) / maxLevel) * 0.88;
+          }
+        }
+        const isSelfLit = (type === 'lava' || type === 'glowstone');
 
-          // ── Añadir los 4 vértices del quad ───────────────────────
+        for (let fi = 0; fi < 6; fi++) {
+          const fd = FACE_DEFS[fi];
           const [dnx, dny, dnz] = fd.dir;
+          const nx = x + dnx, ny = y + dny, nz = z + dnz;
+          const neighb = blockMap.get(blockKey(nx, ny, nz));
+
+          if (neighb) {
+            const nDef = BLOCKS[neighb.type];
+            if (isFluid && neighb.type === type) {
+              // Render side step-face if neighbor fluid has lower waterLevel
+              if (dny !== 0) continue;
+              if ((neighb.waterLevel || maxLevel) >= (data.waterLevel || maxLevel)) continue;
+            } else if (nDef && (!nDef.transparent || neighb.type === type)) {
+              // Cull face against opaque neighbor or same transparent type (e.g. glass-glass, leaves-leaves)
+              // Exception: render leaves-leaves interior? Actually culling same-type leaves keeps FPS high and avoids z-fighting!
+              continue;
+            }
+          }
+
+          const buf = getBuf(type, fd.slot);
+          const base = buf.vcnt;
+
+          // Sample voxel light at the air/neighbor space adjacent to this face
+          const faceLight = hasLights && !isSelfLit
+            ? _sampleLocalLight(nx, ny, nz, localLights) / 15
+            : 0;
+
+          const aoVals = [3, 3, 3, 3];
+
           for (let vi = 0; vi < 4; vi++) {
             const [cx_off, cy_off, cz_off] = fd.corners[vi];
-            // Posición en espacio mundo; agua ajusta el vértice superior
             const vx = x + cx_off;
-            const vy = isWater ? (cy_off > 0 ? yTop : y - 0.5) : (y + cy_off);
+            const vy = isFluid ? (cy_off > 0 ? yTop : y - 0.5) : (y + cy_off);
             const vz = z + cz_off;
+
             buf.pos.push(vx, vy, vz);
             buf.nrm.push(dnx, dny, dnz);
             buf.uv.push(fd.uvs[vi][0], fd.uvs[vi][1]);
+
+            if (isSelfLit) {
+              const s = 0.88 + fd.shade * 0.12;
+              buf.col.push(s, s, s);
+            } else {
+              let ao = 3;
+              if (!isFluid) {
+                const off = fd.aoOffsets[vi];
+                const s1 = _occludesAO(x + off[0], y + off[1], z + off[2]);
+                const s2 = _occludesAO(x + off[3], y + off[4], z + off[5]);
+                const c  = (s1 && s2) ? 1 : _occludesAO(x + off[6], y + off[7], z + off[8]);
+                ao = (s1 && s2) ? 0 : (3 - (s1 + s2 + c));
+              }
+              aoVals[vi] = ao;
+
+              const shade = fd.shade * AO_CURVE[ao];
+              // Warm HDR vertex light boost from torches/glowstone/lava
+              const r = shade + faceLight * 0.90;
+              const g = shade + faceLight * 0.72;
+              const b = shade + faceLight * 0.44;
+              buf.col.push(r, g, b);
+            }
+          }
+
+          // Quad diagonal flip to prevent Minecraft AO anisotropy artifacts
+          if (aoVals[0] + aoVals[3] > aoVals[1] + aoVals[2]) {
+            buf.idx.push(base, base + 1, base + 3, base, base + 3, base + 2);
+          } else {
+            buf.idx.push(base, base + 1, base + 2, base + 2, base + 1, base + 3);
           }
           buf.vcnt += 4;
         }
@@ -467,45 +472,45 @@ export function buildChunkMesh(cx, cz) {
     }
   }
 
-  // ── 4. Construir BufferGeometry y Mesh por tipo ──────────────────
+  // 5. Build BufferGeometry + Mesh per active block type
   const meshes = [];
 
-  for (const type of INSTANCED_TYPES) {
-    const slots      = faceData[type];
-    const totalVerts = slots.reduce((s, b) => s + b.vcnt, 0);
+  for (const [type, slots] of faceData) {
+    let totalVerts = 0;
+    let totalIdx   = 0;
+    for (let s = 0; s < slots.length; s++) {
+      totalVerts += slots[s].vcnt;
+      totalIdx   += slots[s].idx.length;
+    }
     if (totalVerts === 0) continue;
 
-    const numQuads = totalVerts / 4;
-    const posArr   = new Float32Array(totalVerts * 3);
-    const nrmArr   = new Float32Array(totalVerts * 3);
-    const uvArr    = new Float32Array(totalVerts * 2);
-    const idxArr   = new Uint32Array(numQuads * 6);  // 6 índices por quad
+    const posArr = new Float32Array(totalVerts * 3);
+    const nrmArr = new Float32Array(totalVerts * 3);
+    const uvArr  = new Float32Array(totalVerts * 2);
+    const colArr = new Float32Array(totalVerts * 3);
+    const idxArr = new Uint32Array(totalIdx);
 
     const geo = new THREE.BufferGeometry();
+    const isMulti = IS_MULTI_FACE.has(type);
 
-    let posOff = 0, nrmOff = 0, uvOff = 0, idxOff = 0, vertBase = 0;
+    let posOff = 0, nrmOff = 0, uvOff = 0, colOff = 0, idxOff = 0, vertBase = 0;
 
     for (let s = 0; s < slots.length; s++) {
       const buf = slots[s];
       if (buf.vcnt === 0) continue;
 
-      // Copiar atributos a los arrays tipados
       for (let i = 0; i < buf.pos.length; i++) posArr[posOff++] = buf.pos[i];
       for (let i = 0; i < buf.nrm.length; i++) nrmArr[nrmOff++] = buf.nrm[i];
       for (let i = 0; i < buf.uv.length;  i++) uvArr[uvOff++]   = buf.uv[i];
+      for (let i = 0; i < buf.col.length; i++) colArr[colOff++] = buf.col[i];
 
-      // Índices de triángulo: (v0,v1,v2) y (v2,v1,v3) por quad
       const groupIdxStart = idxOff;
-      const numQ = buf.vcnt / 4;
-      for (let q = 0; q < numQ; q++) {
-        const b = vertBase + q * 4;
-        idxArr[idxOff++] = b;     idxArr[idxOff++] = b + 1; idxArr[idxOff++] = b + 2;
-        idxArr[idxOff++] = b + 2; idxArr[idxOff++] = b + 1; idxArr[idxOff++] = b + 3;
+      for (let i = 0; i < buf.idx.length; i++) {
+        idxArr[idxOff++] = vertBase + buf.idx[i];
       }
       vertBase += buf.vcnt;
 
-      // Grupos de material (solo necesarios para grass multi-material)
-      if (type === 'grass') {
+      if (isMulti) {
         const groupCount = idxOff - groupIdxStart;
         if (groupCount > 0) geo.addGroup(groupIdxStart, groupCount, s);
       }
@@ -514,31 +519,26 @@ export function buildChunkMesh(cx, cz) {
     geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
     geo.setAttribute('normal',   new THREE.BufferAttribute(nrmArr, 3));
     geo.setAttribute('uv',       new THREE.BufferAttribute(uvArr,  2));
+    geo.setAttribute('color',    new THREE.BufferAttribute(colArr, 3));
     geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
     geo.computeBoundingSphere();
 
-    // Grass: array de 6 materiales (grupos indexan en él).
-    // Resto: material único (slot 0 del array de materiales compartidos).
-    const mat  = (type === 'grass') ? MATERIALS.grass : MATERIALS[type][0];
+    const def  = BLOCKS[type];
+    const mat  = CHUNK_MATERIALS[type];
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow    = true;
+    const casts = def && !def.liquid && !def.crossMesh && type !== 'glass' && type !== 'ice';
+    mesh.castShadow    = Boolean(casts);
     mesh.receiveShadow = true;
-    mesh.userData.isChunkMesh = true;  // marca para interaction.js
+    mesh.userData.isChunkMesh = true;
+    if (def && def.crossMesh) mesh.userData.isCrossMesh = true;
+    if (def && def.liquid)    mesh.userData.isLiquidMesh = true;
+
     _scene.add(mesh);
     meshes.push(mesh);
   }
 
-  // ── 5. Registrar la entrada en el mapa de mallas ──────────────────
   _chunkMeshes.set(key, { ims: meshes, torches });
 }
-
-// ═══════════════════════════════════════════════════════════════
-//  getBlockMeshes
-//  ─────────────────────────────────────────────────────────────
-//  Devuelve todos los objetos raycasterables: InstancedMeshes de
-//  chunks cargados + Mesh individuales de antorchas visibles.
-//  interaction.js llama esto cada frame para intersectObjects().
-// ═══════════════════════════════════════════════════════════════
 
 export function getBlockMeshes() {
   const result = [];
@@ -550,399 +550,532 @@ export function getBlockMeshes() {
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  addBlock
-//  ─────────────────────────────────────────────────────────────
-//  Tras insertar el bloque en blockMap, reconstruye solo la malla
-//  del chunk afectado en lugar de todo el mundo.
-//  { rebuild: false } omite buildChunkMesh para operaciones en masa
-//  (generación de terreno, deserialización).
+//  FLUID & LEAF QUEUE HELPERS
 // ═══════════════════════════════════════════════════════════════
 
-export function addBlock(x, y, z, type = 'grass', normal = null, { rebuild = true, waterLevel = 8, isSource = true } = {}) {
-  const key = blockKey(x, y, z);
-  const existing = blockMap.get(key);
-  if (existing && existing.type !== 'water') return;
-  if (existing && existing.type === 'water' && type !== 'water') {
-    blockMap.delete(key);
-  }
+const SIX_DIRS = [
+  [ 1,  0,  0], [-1,  0,  0],
+  [ 0,  1,  0], [ 0, -1,  0],
+  [ 0,  0,  1], [ 0,  0, -1],
+];
 
-  if (type === 'torch') {
-    if (normal && normal.y === -1) return;
-
-    const TILT = Math.PI / 6, WALL_OFF = 0.35, WALL_Y = y - 0.15;
-    const torchGeo = new THREE.BoxGeometry(0.2, 0.6, 0.2);
-    const mesh = new THREE.Mesh(torchGeo, MATERIALS.torch);
-    mesh.castShadow = mesh.receiveShadow = false;
-
-    let lightX = x, lightY = y + 0.15, lightZ = z;
-
-    if (!normal || normal.y === 1) {
-      mesh.position.set(x, y - 0.2, z);
-      lightX = x; lightY = y + 0.12; lightZ = z;
-    } else if (normal.x === 1) {
-      mesh.position.set(x - WALL_OFF, WALL_Y, z);
-      mesh.rotation.z = -TILT;
-      lightX = x - 0.15; lightY = y + 0.08;
-    } else if (normal.x === -1) {
-      mesh.position.set(x + WALL_OFF, WALL_Y, z);
-      mesh.rotation.z = TILT;
-      lightX = x + 0.15; lightY = y + 0.08;
-    } else if (normal.z === 1) {
-      mesh.position.set(x, WALL_Y, z - WALL_OFF);
-      mesh.rotation.x = +TILT;
-      lightZ = z - 0.20; lightY = y + 0.10;
-    } else if (normal.z === -1) {
-      mesh.position.set(x, WALL_Y, z + WALL_OFF);
-      mesh.rotation.x = -TILT;
-      lightZ = z + 0.20; lightY = y + 0.10;
+function _wakeAdjacentFluids(x, y, z) {
+  for (let i = 0; i < 6; i++) {
+    const nx = x + SIX_DIRS[i][0];
+    const ny = y + SIX_DIRS[i][1];
+    const nz = z + SIX_DIRS[i][2];
+    const nKey = blockKey(nx, ny, nz);
+    const n = blockMap.get(nKey);
+    if (n && isLiquidBlock(n.type)) {
+      _activeFluids.add(nKey);
     }
-
-    const ptLight = new THREE.PointLight(0xffaa00, 1.5, 12, 1.5);
-    ptLight.position.set(lightX, lightY, lightZ);
-    _scene.add(ptLight);
-
-    mesh.userData.blockPos   = { x, y, z };
-    mesh.userData.blockType  = 'torch';
-    mesh.userData.normal     = normal ? { x: normal.x, y: normal.y, z: normal.z } : null;
-    mesh.userData.pointLight = ptLight;
-    _scene.add(mesh);
-
-    blockMap.set(key, {
-      x, y, z,
-      type   : 'torch',
-      normal : normal ? { x: normal.x, y: normal.y, z: normal.z } : null,
-      isSolid: false,
-      mesh,
-    });
-
-    if (rebuild) {
-      const CS = CONFIG.CHUNK_SIZE;
-      buildChunkMesh(Math.floor(x / CS), Math.floor(z / CS));
-    }
-    return;
-  }
-
-  blockMap.set(key, {
-    x, y, z,
-    type,
-    normal : null,
-    isSolid: !TRANSPARENT_TYPES.has(type),
-    waterLevel: type === 'water' ? waterLevel : 0,
-    isSource:   type === 'water' ? isSource   : undefined,
-  });
-
-  if (rebuild) {
-    const CS = CONFIG.CHUNK_SIZE;
-    buildChunkMesh(Math.floor(x / CS), Math.floor(z / CS));
   }
 }
 
-// ═══════════════════════════════════════════════════════════════
-//  removeBlock
-//  ─────────────────────────────────────────────────────────────
-//  Elimina el bloque de blockMap, destruye recursos de antorcha
-//  si corresponde, y reconstruye la malla del chunk afectado.
-// ═══════════════════════════════════════════════════════════════
-
-export function removeBlock(x, y, z, { rebuild = true } = {}) {
-  const data = blockMap.get(blockKey(x, y, z));
-  if (!data) return;
-
-  if (data.mesh) {
-    if (data.mesh.userData.pointLight) {
-      _scene.remove(data.mesh.userData.pointLight);
-      data.mesh.userData.pointLight.dispose?.();
-      data.mesh.userData.pointLight = null;
-    }
-    _scene.remove(data.mesh);
-    data.mesh.geometry.dispose();
-  }
-
-  blockMap.delete(blockKey(x, y, z));
-
-  if (rebuild) {
-    const CS = CONFIG.CHUNK_SIZE;
-    buildChunkMesh(Math.floor(x / CS), Math.floor(z / CS));
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════
-//  updateChunks — Motor de streaming de terreno (Fase 4)
-//  ─────────────────────────────────────────────────────────────
-//  Llamar cada frame desde animate() con la posición del jugador.
-//
-//  ALGORITMO (3 etapas, todas O(pequeño) por frame):
-//
-//  ETAPA 1 — Descarga visual:
-//    Iterar _chunkMeshes (solo chunks con malla, max 169 entradas).
-//    Si un chunk supera RENDER_DISTANCE → _unloadChunkVisuals().
-//    Los bloques en blockMap NO se tocan.
-//    Coste: O(chunks_con_malla) ≤ O(169).
-//
-//  ETAPA 2 — Selección radial del próximo chunk:
-//    Escanear el área (2×RD+1)² = 169 posiciones, recoger las que
-//    no tienen malla aún. Ordenar por distSq → chunk más cercano
-//    primero (sin "efecto máquina de escribir").
-//    Coste: O(169 log 169) ≈ O(169×7) por frame. Despreciable.
-//
-//  ETAPA 3 — 1 chunk por frame:
-//    Si el chunk no tiene terreno → _generateChunk() (rellena blockMap).
-//    buildChunkMesh() → construye solo la geometría de ese chunk.
-//    Coste por frame: O(16×16×64) ≈ O(16.384). Sin stutter.
-// ═══════════════════════════════════════════════════════════════
-
-export function updateChunks(playerX, playerZ, playerY = 0) {
-  const CS = CONFIG.CHUNK_SIZE;
-  const RD = CONFIG.RENDER_DISTANCE;
-
-  const cx = Math.floor(playerX / CS);
-  const cz = Math.floor(playerZ / CS);
-  _lastChunkX = cx;
-  _lastChunkZ = cz;
-
-  // ── Etapa 1: descarga visual de chunks fuera de rango ────────────
-  //  Iterar sobre una copia de las claves para poder mutar _chunkMeshes
-  //  de forma segura dentro del bucle.
-  for (const [key, entry] of Array.from(_chunkMeshes)) {
-    const [kcx, kcz] = key.split(',').map(Number);
-    if (Math.abs(kcx - cx) > RD || Math.abs(kcz - cz) > RD) {
-      _unloadChunkVisuals(key, entry);
-    }
-  }
-
-  // ── Etapa 2: lista de chunks deseados sin malla, orden radial ────
-  const pending = [];
-  for (let dx = -RD; dx <= RD; dx++) {
-    for (let dz = -RD; dz <= RD; dz++) {
-      const key = chunkKey(cx + dx, cz + dz);
-      if (!_chunkMeshes.has(key)) {
-        pending.push({ cx: cx + dx, cz: cz + dz, distSq: dx * dx + dz * dz, key });
-      }
-    }
-  }
-  if (pending.length === 0) return;
-
-  // Ordenar del más cercano al más lejano
-  pending.sort((a, b) => a.distSq - b.distSq);
-
-  // ── Etapa 3: procesar 1 chunk (el más cercano) este frame ────────
-  const item = pending[0];
-  const targetMinY = _resolveGenerationMinY(playerY);
-
-  if (!_generatedChunks.has(item.key)) {
-    // Terreno no generado aún → generarlo en blockMap
-    _generateChunk(item.cx, item.cz, targetMinY);
-    _generatedChunks.add(item.key);
-    _chunkMinYGenerated.set(item.key, targetMinY);
-  } else {
-    const currentMinY = _chunkMinYGenerated.get(item.key) ?? -63;
-    if (targetMinY < currentMinY) {
-      _deepenChunk(item.cx, item.cz, currentMinY, targetMinY);
-      _chunkMinYGenerated.set(item.key, targetMinY);
-    }
-  }
-
-  // Construir (o reconstruir) solo la malla de este chunk
-  buildChunkMesh(item.cx, item.cz);
-}
-
-// ── _generateTree (interno) ──────────────────────────────────────
-//  Coloca una estructura de árbol (tronco de madera + copa de hojas)
-//  sobre el bloque de superficie en (startX, startY, startZ).
-//
-//  GEOMETRÍA:
-//    • Tronco : columna vertical de 4–6 bloques de madera (random).
-//    • Copa   : cluster 5×5 que se estrecha hacia la punta, usando
-//               distancia Manhattan para recortar esquinas y dar forma
-//               orgánica (sin cubos perfectos).
-//
-//  REGLAS DE COLOCACIÓN:
-//    • La copa solo ocupa celdas vacías (no sobreescribe terreno).
-//    • El tronco SÍ sobreescribe hojas en el eje central — permite
-//      que troncos y copas adyacentes se superpongan correctamente.
-//    • Ambas usan { rebuild: false } → la malla la genera
-//      buildChunkMesh() una sola vez al terminar el chunk.
-
-function _generateTree(startX, startY, startZ) {
-  const trunkHeight = Math.floor(Math.random() * 3) + 4; // 4–6 bloques
-
-  // 1. Copa de hojas — 3 capas con forma orgánica por ruido y recorte de esquinas
-  //
-  //  ESTRUCTURA DE CAPAS (relativeY = y - leafStart):
-  //    relY 0–2 : capa ancha  (radius=2, 5×5) con 15% huecos en bordes y
-  //               sin esquinas extremas → aspecto redondeado
-  //    relY 3–4 : capa alta   (radius=1, 3×3) más densa y compacta (punta)
-  //
-  //  REGLAS POR CELDA:
-  //    • Centro del tronco (x==startX && z==startZ) debajo del tope: omitir
-  //      (el tronco lo rellenará en el paso 2).
-  //    • Bordes del radio: 15% de probabilidad de hueco → follaje irregular.
-  //    • Esquinas extremas (|dx|==r && |dz|==r con r>1): siempre eliminadas
-  //      → sin aspecto de cubo perfecto.
-  const leafStart = startY + trunkHeight - 3;
-  for (let y = leafStart; y <= startY + trunkHeight + 1; y++) {
-    const relativeY = y - leafStart;              // 0–4
-    const radius    = relativeY >= 3 ? 1 : 2;    // capa alta → radio 1, resto → radio 2
-
-    for (let x = startX - radius; x <= startX + radius; x++) {
-      for (let z = startZ - radius; z <= startZ + radius; z++) {
-        // 1. No poner hojas donde va el tronco
-        if (x === startX && z === startZ && y <= startY + trunkHeight) continue;
-
-        // 2. Ruido orgánico: 15% de probabilidad de hueco en los bordes
-        if ((Math.abs(x - startX) === radius || Math.abs(z - startZ) === radius) && Math.random() < 0.15) continue;
-
-        // 3. Cortar las esquinas extremas para redondear
-        if (Math.abs(x - startX) === radius && Math.abs(z - startZ) === radius && radius > 1) continue;
-
-        if (!hasBlock(x, y, z)) {
-          addBlock(x, y, z, 'leaves', null, { rebuild: false });
+function _enqueueNearbyLeaves(x, y, z) {
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dy = -4; dy <= 4; dy++) {
+      for (let dz = -4; dz <= 4; dz++) {
+        const lk = blockKey(x + dx, y + dy, z + dz);
+        if (_leafDecaySet.has(lk)) continue;
+        const d = blockMap.get(lk);
+        if (d && isLeafBlock(d.type)) {
+          _leafDecaySet.add(lk);
+          _leafDecayQueue.push(lk);
         }
       }
     }
   }
+}
 
-  // 2. Tronco de madera: sobrescribe las hojas en el eje central
-  for (let y = startY + 1; y <= startY + trunkHeight; y++) {
-    addBlock(startX, y, startZ, 'wood', null, { rebuild: false });
+// ═══════════════════════════════════════════════════════════════
+//  addBlock & removeBlock
+// ═══════════════════════════════════════════════════════════════
+
+export function addBlock(
+  x, y, z,
+  type = 'grass',
+  normal = null,
+  { rebuild = true, waterLevel = null, isSource = true, recordDelta = rebuild } = {}
+) {
+  // Guard against falsy or unknown block types
+  const resolved = resolveBlockId(type);
+  if (!resolved) return;
+
+  const def = BLOCKS[resolved];
+  const key = blockKey(x, y, z);
+  const existing = blockMap.get(key);
+
+  if (existing && !isLiquidBlock(existing.type) && !isCrossMeshBlock(existing.type)) {
+    return;
+  }
+  if (existing && (isLiquidBlock(existing.type) || isCrossMeshBlock(existing.type)) && existing.type !== resolved) {
+    _lightSources.delete(key);
+    _activeFluids.delete(key);
+    blockMap.delete(key);
+  }
+
+  const normObj = normal ? { x: normal.x, y: normal.y, z: normal.z } : null;
+
+  if (resolved === 'torch') {
+    if (normal && normal.y === -1) return;
+
+    const TILT = Math.PI / 6, WALL_OFF = 0.35, WALL_Y = y - 0.15;
+    const mesh = new THREE.Mesh(_TORCH_GEO, MATERIALS.torch);
+    mesh.castShadow = mesh.receiveShadow = false;
+
+    if (!normal || normal.y === 1) {
+      mesh.position.set(x, y - 0.19, z);
+    } else if (normal.x === 1) {
+      mesh.position.set(x - WALL_OFF, WALL_Y, z);
+      mesh.rotation.z = -TILT;
+    } else if (normal.x === -1) {
+      mesh.position.set(x + WALL_OFF, WALL_Y, z);
+      mesh.rotation.z = TILT;
+    } else if (normal.z === 1) {
+      mesh.position.set(x, WALL_Y, z - WALL_OFF);
+      mesh.rotation.x = TILT;
+    } else if (normal.z === -1) {
+      mesh.position.set(x, WALL_Y, z + WALL_OFF);
+      mesh.rotation.x = -TILT;
+    }
+
+    mesh.userData.blockPos  = { x, y, z };
+    mesh.userData.blockType = 'torch';
+    mesh.userData.normal    = normObj;
+    if (_scene) _scene.add(mesh);
+
+    blockMap.set(key, {
+      x, y, z,
+      type      : 'torch',
+      normal    : normObj,
+      isSolid   : false,
+      occludesAO: false,
+      mesh,
+    });
+
+    _lightSources.set(key, { x, y, z, light: def.light });
+    if (recordDelta) _worldDeltas.set(key, { x, y, z, type: 'torch', normal: normObj });
+    if (rebuild) _rebuildAffectedChunks(x, z, def.light);
+    return;
+  }
+
+  const lvl = def.liquid ? (waterLevel ?? 8) : 0;
+
+  blockMap.set(key, {
+    x, y, z,
+    type      : resolved,
+    normal    : normObj,
+    isSolid   : def.solid,
+    occludesAO: def.solid && !def.transparent,
+    waterLevel: lvl,
+    isSource  : def.liquid ? isSource : undefined,
+  });
+
+  if (def.light > 0) {
+    _lightSources.set(key, { x, y, z, light: def.light });
+  }
+  if (def.liquid && rebuild) {
+    _activeFluids.add(key);
+  }
+  if (recordDelta) {
+    _worldDeltas.set(key, { x, y, z, type: resolved, normal: normObj });
+  }
+  if (rebuild) {
+    _rebuildAffectedChunks(x, z, def.light);
+  }
+}
+
+export function removeBlock(x, y, z, { rebuild = true, recordDelta = rebuild } = {}) {
+  const key = blockKey(x, y, z);
+  const data = blockMap.get(key);
+  if (!data) return;
+
+  const def = BLOCKS[data.type];
+  const oldLight = def ? def.light : 0;
+  const wasLog = isLogBlock(data.type);
+
+  if (data.mesh) {
+    if (_scene) _scene.remove(data.mesh);
+    if (data.mesh.geometry && data.mesh.geometry !== _TORCH_GEO) {
+      data.mesh.geometry.dispose();
+    }
+  }
+
+  blockMap.delete(key);
+  _lightSources.delete(key);
+  _activeFluids.delete(key);
+
+  if (recordDelta) {
+    _worldDeltas.set(key, { x, y, z, type: null, normal: null });
+  }
+
+  if (rebuild) {
+    _wakeAdjacentFluids(x, y, z);
+    if (wasLog) _enqueueNearbyLeaves(x, y, z);
+    _rebuildAffectedChunks(x, z, oldLight);
   }
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  CAVE GENERATION — 3D Multi-Fractal Noise
-//  ─────────────────────────────────────────────────────────────
-//  Minecraft-style "spaghetti" caves: a block is AIR when the
-//  absolute value of 3D noise falls in a narrow band around 0.
-//  |density| < threshold  →  tunnel void.
-//
-//  Width variation: a second low-frequency noise layer modulates
-//  the threshold, producing wider "rooms" in some areas and
-//  narrower squeeze-throughs in others.
-//
-//  Surface entrances: ~5% of (x,z) columns (deterministic via
-//  _noise2D) allow caves to reach the terrain surface; the rest
-//  stop CAVE_SURFACE_MARGIN blocks below to stay hidden.
+//  explodeAt — TNT / Explosion Crater
 // ═══════════════════════════════════════════════════════════════
 
-const CAVE_THRESHOLD_BASE  = 0.15;  // base air band: [-0.15, +0.15]
-const CAVE_THRESHOLD_EXTRA = 0.08;  // additional widening from modulation/chambers
-const CAVE_SURFACE_MARGIN  = 3;     // blocks below surface (normal columns)
-const CAVE_ENTRANCE_CHANCE = 0.05;  // 5% of columns allow surface breach
-const CAVE_MIN_Y           = -60;   // rango principal de cuevas profundas
-const CAVE_DEFAULT_MAX_Y   = 5;     // tope normal del tallado
+/**
+ * Carves a spherical explosion crater centered at (x, y, z) with given radius.
+ * Respects bedrock and obsidian. Records deltas, wakes fluids, rebuilds chunks.
+ * Returns array of destroyed blocks: [{ x, y, z, type }].
+ */
+export function explodeAt(x, y, z, radius = 4) {
+  const CS = CONFIG.CHUNK_SIZE;
+  const rCeil = Math.ceil(radius);
+  const rSq = radius * radius;
+  const destroyed = [];
+  const dirtyChunks = new Set();
+
+  for (let dx = -rCeil; dx <= rCeil; dx++) {
+    for (let dy = -rCeil; dy <= rCeil; dy++) {
+      for (let dz = -rCeil; dz <= rCeil; dz++) {
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > rSq) continue;
+
+        const bx = Math.round(x + dx);
+        const by = Math.round(y + dy);
+        const bz = Math.round(z + dz);
+
+        // Organic edge falloff on outer shell
+        const dist = Math.sqrt(distSq);
+        if (dist > radius * 0.75 && hash3D(bx, by, bz, 777) > 0.65) continue;
+
+        const data = blockMap.get(blockKey(bx, by, bz));
+        if (!data) continue;
+        if (data.type === 'bedrock' || data.type === 'obsidian') continue;
+        if (by <= -64) continue;
+
+        destroyed.push({ x: bx, y: by, z: bz, type: data.type });
+        removeBlock(bx, by, bz, { rebuild: false, recordDelta: true });
+        _wakeAdjacentFluids(bx, by, bz);
+
+        const ccx = Math.floor(bx / CS);
+        const ccz = Math.floor(bz / CS);
+        dirtyChunks.add(chunkKey(ccx, ccz));
+        const lx = ((bx % CS) + CS) % CS;
+        const lz = ((bz % CS) + CS) % CS;
+        if (lx === 0)      dirtyChunks.add(chunkKey(ccx - 1, ccz));
+        if (lx === CS - 1) dirtyChunks.add(chunkKey(ccx + 1, ccz));
+        if (lz === 0)      dirtyChunks.add(chunkKey(ccx, ccz - 1));
+        if (lz === CS - 1) dirtyChunks.add(chunkKey(ccx, ccz + 1));
+      }
+    }
+  }
+
+  for (const key of dirtyChunks) {
+    if (_chunkMeshes.has(key)) {
+      const [ccx, ccz] = key.split(',').map(Number);
+      buildChunkMesh(ccx, ccz);
+    }
+  }
+
+  return destroyed;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  BIOMES & DETERMINISTIC WORLD GENERATION (Caves & Cliffs 1:1)
+// ═══════════════════════════════════════════════════════════════
+
+function _smoothstep(edge0, edge1, x) {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+// Deterministic chunk-local PRNG (Mulberry32 seeded by world seed + cx, cz, salt)
+function _makeChunkRng(cx, cz, salt = 0) {
+  let a = (Math.imul(cx | 0, 374761393) + Math.imul(cz | 0, 668265263) + Math.imul(salt | 0, 1442695041) + _seedInt) >>> 0;
+  if (a === 0) a = 1;
+  return () => {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Multi-noise column sampler (Continentalness, Erosion, Peaks/Valleys,
+// Temperature, Moisture, River channel). Continuous across all chunks.
+function _sampleColumnClimate(x, z) {
+  const continental = _noise2D((x + 1100) * 0.0020, (z - 1700) * 0.0020);
+  const erosion     = _noise2D((x - 3700) * 0.0030, (z + 2900) * 0.0030);
+  const pvRaw       = _noise2D((x + 5300) * 0.0042, (z + 4100) * 0.0042);
+  const pv          = 1.0 - Math.abs(Math.abs(pvRaw) * 2.0 - 1.0); // ridge in [0, 1]
+  const temp        = _noise2D((x + 8100) * 0.0023, (z - 6300) * 0.0023);
+  const moist       = _noise2D((x - 9700) * 0.0023, (z + 7900) * 0.0023);
+  const riverN      = _noise2D((x - 2100) * 0.0034, (z - 4700) * 0.0034)
+                    + 0.22 * _noise2D((x - 2100) * 0.0105, (z - 4700) * 0.0105);
+
+  // Gentle scenic inland lift near world origin (0..16, 0..16) so spawn & menu
+  // panorama land on lush terrain with rivers/mountains nearby rather than ocean
+  const distOrigin = Math.hypot(x - 8, z - 8);
+  const spawnLift  = (1.0 - _smoothstep(24, 96, distOrigin)) * 0.38;
+
+  return {
+    continental: Math.min(1, continental + spawnLift),
+    erosion,
+    pv,
+    pvRaw,
+    temp,
+    moist,
+    riverN,
+  };
+}
 
 /**
- * 3D multi-fractal cave density.
- * Two octaves of 3D simplex noise blended 70/30.
- * Returns a value roughly in [-1, 1]; tunnel exists when |v| ≈ 0.
+ * Smooth continuous surface height at world column (x, z).
+ * Uses Continentalness + Erosion + Peaks/Valleys + River channel carving
+ * with smooth blending so biome transitions have zero artificial cliffs.
  */
-function _caveDensity(x, y, z) {
-  // Frecuencia baja para túneles anchos y formas grandes.
-  const n1 = _noise3D(x * 0.010, y * 0.010, z * 0.010);
-  const n2 = _noise3D(x * 0.020, y * 0.020, z * 0.020);
-  return n1 * 0.65 + n2 * 0.35;
-}
+export function getSurfaceHeightAt(x, z) {
+  const c = _sampleColumnClimate(x, z);
 
-/**
- * Width-modulation noise — low frequency, coordinate offset +500
- * to decorrelate from the primary tunnel sampling.
- * Positive values widen the cave threshold ("rooms").
- */
-function _caveWidthMod(x, y, z) {
-  return _noise3D((x + 500) * 0.010, (y + 500) * 0.010, (z + 500) * 0.010);
-}
-
-// Capa ultra-baja frecuencia para "salas" gigantes conectadas.
-function _caveChamberNoise(x, y, z) {
-  return _noise3D((x + 1300) * 0.005, (y + 1300) * 0.005, (z + 1300) * 0.005);
-}
-
-function _getSurfaceHeight(x, z) {
+  // Detail noise (3 octaves)
   const n1 = _noise2D(x * 0.010, z * 0.010);
-  const n2 = _noise2D(x * 0.033, z * 0.033);
-  const n3 = _noise2D(x * 0.100, z * 0.100);
+  const n2 = _noise2D(x * 0.032, z * 0.032);
+  const n3 = _noise2D(x * 0.085, z * 0.085);
+  const detail = n1 * 0.62 + n2 * 0.28 + n3 * 0.10;
 
-  let elevation = (n1 * 0.60) + (n2 * 0.30) + (n3 * 0.10);
-  if (elevation > 0) elevation = Math.pow(elevation, 1.4);
+  // 1. Continental base elevation: ocean basin (-10) -> coast (+2) -> inland (+5..+14)
+  let h;
+  if (c.continental < -0.28) {
+    const t = _smoothstep(-0.75, -0.28, c.continental);
+    h = -10 + t * 11 + detail * 2.5;
+  } else {
+    const inlandT = _smoothstep(-0.28, 0.55, c.continental);
+    // Erosion flattens plains (erosion > 0.2) and roughens hills (erosion < -0.1)
+    const rugged = 1.0 - _smoothstep(-0.35, 0.45, c.erosion);
+    const amp = 3.5 + rugged * 8.5;
+    h = 2.0 + inlandT * 7.5 + detail * amp;
 
-  return Math.max(-63, Math.min(64, Math.round(elevation * 22)));
+    // Peaks & Valleys mountain uplift
+    const mtnMask = _smoothstep(0.10, 0.65, c.continental) * _smoothstep(0.32, 0.85, c.pv) * (0.45 + 0.55 * rugged);
+    if (mtnMask > 0.001) {
+      const peakDetail = Math.abs(_noise2D((x - 900) * 0.022, (z + 900) * 0.022));
+      h += mtnMask * (18 + peakDetail * 24);
+    }
+  }
+
+  // 2. Winding River carving when inland
+  const riverAbs = Math.abs(c.riverN);
+  if (c.continental > -0.26 && riverAbs < 0.085) {
+    const inlandMask = _smoothstep(-0.26, -0.05, c.continental);
+    const channelT = 1.0 - _smoothstep(0.018, 0.085, riverAbs);
+    const riverBed = SEA_LEVEL - 3.5 + n2 * 1.2;
+    h = h * (1.0 - channelT * inlandMask) + riverBed * (channelT * inlandMask);
+  }
+
+  return Math.max(-56, Math.min(58, Math.round(h)));
 }
 
-function _resolveGenerationMinY(playerY = 0) {
-  // Subsuelo sólido obligatorio: siempre generar hasta -63 antes del tallado.
-  return -63;
+/**
+ * Returns deterministic biome ID at world column (x, z):
+ * 'ocean' | 'beach' | 'plains' | 'forest' | 'birch_forest' |
+ * 'desert' | 'taiga' | 'mountains' | 'snowy_peaks'
+ */
+export function getBiomeAt(x, z) {
+  const c = _sampleColumnClimate(x, z);
+  const h = getSurfaceHeightAt(x, z);
+
+  if (c.continental < -0.32 && h < SEA_LEVEL) return 'ocean';
+  if (c.continental < -0.14 && h >= SEA_LEVEL - 1 && h <= SEA_LEVEL + 2 && c.temp > -0.25) return 'beach';
+
+  if (h >= 24 || (c.continental > 0.25 && c.pv > 0.68 && c.erosion < 0.15)) {
+    return (c.temp < -0.05 || h >= 32) ? 'snowy_peaks' : 'mountains';
+  }
+  if (c.temp > 0.28 && c.moist < 0.08) return 'desert';
+  if (c.temp < -0.22) return 'taiga';
+  if (c.moist > 0.24 && c.temp > -0.05 && c.temp < 0.22) return 'birch_forest';
+  if (c.moist > 0.08) return 'forest';
+  return 'plains';
 }
 
-// Sobrescritura directa para generación de terreno (sin rebuild inmediato).
-// Se usa para capas top-down (grass/dirt sobre stone) porque addBlock no
-// reemplaza bloques sólidos existentes.
-function _setGeneratedBlock(x, y, z, type) {
-  blockMap.set(blockKey(x, y, z), {
+function _setGenBlock(x, y, z, type) {
+  const def = BLOCKS[type];
+  if (!def) return;
+  const key = blockKey(x, y, z);
+  blockMap.set(key, {
     x, y, z,
     type,
-    normal: null,
-    isSolid: !TRANSPARENT_TYPES.has(type),
-    waterLevel: type === 'water' ? 8 : 0,
-    isSource: type === 'water' ? true : undefined,
+    normal    : null,
+    isSolid   : def.solid,
+    occludesAO: def.solid && !def.transparent,
+    waterLevel: def.liquid ? 8 : 0,
+    isSource  : def.liquid ? true : undefined,
   });
+  if (def.light > 0) {
+    _lightSources.set(key, { x, y, z, light: def.light });
+  }
 }
 
-/**
- * Carves caves through already-placed terrain blocks in blockMap.
- * Only examines stone and dirt (optimisation) and never touches y=-64
- * (bedrock). Removes floating grass when a cave perforates directly
- * beneath the surface layer.
- *
- * @param {number}     xStart   — chunk start X
- * @param {number}     xEnd     — chunk end X (exclusive)
- * @param {number}     zStart   — chunk start Z
- * @param {number}     zEnd     — chunk end Z (exclusive)
- * @param {number}     CS       — chunk size
- * @param {Uint8Array} surfaceY — surface height per column [CS×CS]
- */
-function _carveCaves(xStart, xEnd, zStart, zEnd, CS, surfaceY, minYOverride = null, maxYOverride = null) {
+// ── Deterministic Trees (Oak, Birch, Spruce) ────────────────────
+function _generateTree(startX, startY, startZ, variant = 'oak') {
+  const logType  = variant === 'birch' ? 'birch_log' : variant === 'spruce' ? 'spruce_log' : 'wood';
+  const leafType = variant === 'birch' ? 'birch_leaves' : variant === 'spruce' ? 'spruce_leaves' : 'leaves';
+
+  if (variant === 'spruce') {
+    const trunkHeight = 6 + ((hash2D(startX, startZ, 11) * 3) | 0);
+    for (let y = startY + 2; y <= startY + trunkHeight + 2; y++) {
+      const topDist = (startY + trunkHeight + 2) - y;
+      let radius = 0;
+      if (topDist === 0) radius = 0;
+      else if (topDist === 1 || topDist === 2) radius = 1;
+      else if (topDist <= 5) radius = 2;
+      else radius = 1;
+
+      for (let dx = -radius; dx <= radius; dx++) {
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (dx === 0 && dz === 0 && y <= startY + trunkHeight) continue;
+          if (radius >= 2 && Math.abs(dx) === radius && Math.abs(dz) === radius) continue;
+          const lx = startX + dx, lz = startZ + dz;
+          if (!hasBlock(lx, y, lz)) _setGenBlock(lx, y, lz, leafType);
+        }
+      }
+    }
+    for (let y = startY + 1; y <= startY + trunkHeight; y++) {
+      _setGenBlock(startX, y, startZ, logType);
+    }
+    return;
+  }
+
+  const trunkHeight = (variant === 'birch' ? 5 : 4) + ((hash2D(startX, startZ, 13) * 3) | 0);
+  const leafStart = startY + trunkHeight - 3;
+
+  for (let y = leafStart; y <= startY + trunkHeight + 1; y++) {
+    const relY = y - leafStart;
+    const radius = relY >= 3 ? 1 : 2;
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        if (dx === 0 && dz === 0 && y <= startY + trunkHeight) continue;
+        if (Math.abs(dx) === radius && Math.abs(dz) === radius && radius > 1) continue;
+        if ((Math.abs(dx) === radius || Math.abs(dz) === radius) &&
+            hash3D(startX + dx, y, startZ + dz, 29) < 0.18) continue;
+        const lx = startX + dx, lz = startZ + dz;
+        if (!hasBlock(lx, y, lz)) _setGenBlock(lx, y, lz, leafType);
+      }
+    }
+  }
+
+  for (let y = startY + 1; y <= startY + trunkHeight; y++) {
+    _setGenBlock(startX, y, startZ, logType);
+  }
+}
+
+// ── Authentic 3D Ore Vein & Underground Pocket Clusters ─────────
+const ORE_SPECS = [
+  // { type, veinsPerChunk, minSize, maxSize, minY, maxY, peakY (optional) }
+  { type: 'coal_ore',     veins: 14, minSize: 5, maxSize: 10, minY: -15, maxY: 55,  peakY: null },
+  { type: 'iron_ore',     veins: 12, minSize: 4, maxSize: 7,  minY: -55, maxY: 35,  peakY: 8    },
+  { type: 'gold_ore',     veins: 4,  minSize: 3, maxSize: 6,  minY: -60, maxY: -16, peakY: -36  },
+  { type: 'redstone_ore', veins: 5,  minSize: 4, maxSize: 6,  minY: -62, maxY: -36, peakY: -52  },
+  { type: 'diamond_ore',  veins: 3,  minSize: 2, maxSize: 5,  minY: -62, maxY: -44, peakY: -58  },
+  { type: 'gravel',       veins: 4,  minSize: 8, maxSize: 15, minY: -58, maxY: 22,  peakY: null },
+  { type: 'dirt',         veins: 4,  minSize: 8, maxSize: 15, minY: -42, maxY: 26,  peakY: null },
+];
+
+const VEIN_STEPS = [
+  [1, 0, 0], [-1, 0, 0],
+  [0, 1, 0], [0, -1, 0],
+  [0, 0, 1], [0, 0, -1],
+];
+
+function _placeOreVeins(cx, cz, xStart, zStart, CS) {
+  const rng = _makeChunkRng(cx, cz, 9091);
+
+  for (let si = 0; si < ORE_SPECS.length; si++) {
+    const spec = ORE_SPECS[si];
+    for (let v = 0; v < spec.veins; v++) {
+      let vx = xStart + ((rng() * CS) | 0);
+      let vz = zStart + ((rng() * CS) | 0);
+      let vy;
+      if (spec.peakY !== null) {
+        // Triangular distribution peaking near peakY (authentic Minecraft ore curve)
+        const u = (rng() + rng()) * 0.5;
+        const spread = Math.max(spec.peakY - spec.minY, spec.maxY - spec.peakY);
+        vy = Math.round(spec.peakY + (u * 2 - 1) * spread);
+        vy = Math.max(spec.minY, Math.min(spec.maxY, vy));
+      } else {
+        vy = spec.minY + ((rng() * (spec.maxY - spec.minY + 1)) | 0);
+      }
+
+      const size = spec.minSize + ((rng() * (spec.maxSize - spec.minSize + 1)) | 0);
+      for (let b = 0; b < size; b++) {
+        if (vx >= xStart && vx < xStart + CS && vz >= zStart && vz < zStart + CS && vy > -63 && vy < 58) {
+          const existing = blockMap.get(blockKey(vx, vy, vz));
+          if (existing && (existing.type === 'stone' || existing.type === 'deepslate')) {
+            _setGenBlock(vx, vy, vz, spec.type);
+          }
+        }
+        const step = VEIN_STEPS[(rng() * 6) | 0];
+        vx += step[0];
+        vy += step[1];
+        vz += step[2];
+      }
+    }
+  }
+}
+
+// ── Authentic 1:1 Minecraft Caves (Spaghetti + Cheese + Deep Lava) ─
+const CAVE_MIN_Y           = -60;
+const CAVE_LAVA_LEVEL      = -54;
+const CAVE_SURFACE_MARGIN  = 3;
+const CAVE_ENTRANCE_CHANCE = 0.045;
+
+function _carveCaves(xStart, xEnd, zStart, zEnd, CS, surfaceY) {
   for (let x = xStart; x < xEnd; x++) {
     for (let z = zStart; z < zEnd; z++) {
       const maxY = surfaceY[(x - xStart) * CS + (z - zStart)];
       if (maxY < CAVE_MIN_Y) continue;
 
-      // Deterministic per-column: ~5% allow surface entrance
-      const entranceVal  = (_noise2D(x * 7.3, z * 7.3) + 1) * 0.5;
-      const allowSurface = entranceVal < CAVE_ENTRANCE_CHANCE;
+      const underwater   = maxY < SEA_LEVEL;
+      const allowSurface = !underwater && hash2D(x, z, 101) < CAVE_ENTRANCE_CHANCE;
 
-      const caveFloorBase = Math.max(-63, CAVE_MIN_Y);
-      const caveFloor = minYOverride === null
-        ? caveFloorBase
-        : Math.max(caveFloorBase, minYOverride);
-
-      let caveCeiling = allowSurface
+      const caveFloor = CAVE_MIN_Y;
+      const caveCeiling = allowSurface
         ? maxY
-        : Math.min(CAVE_DEFAULT_MAX_Y, Math.max(caveFloor, maxY - CAVE_SURFACE_MARGIN));
+        : Math.min(underwater ? maxY - 3 : 16, Math.max(caveFloor, maxY - CAVE_SURFACE_MARGIN));
 
-      if (maxYOverride !== null) caveCeiling = Math.min(caveCeiling, maxYOverride);
       if (caveFloor > caveCeiling) continue;
 
-      for (let y = caveFloor; y <= caveCeiling; y++) { // y=-64 es bedrock: nunca tallar
+      for (let y = caveFloor; y <= caveCeiling; y++) {
         const key = blockKey(x, y, z);
         const data = blockMap.get(key);
-        if (!data) continue;
-        if (data.type !== 'stone' && data.type !== 'dirt') continue;
+        if (!data || data.type === 'bedrock' || data.type === 'water') continue;
 
-        const density   = _caveDensity(x, y, z);
-        const widthMod  = _caveWidthMod(x, y, z);
-        const chamberN  = _caveChamberNoise(x, y, z);
-        const threshold = CAVE_THRESHOLD_BASE
-                        + Math.max(0, widthMod) * (CAVE_THRESHOLD_EXTRA * 0.45)
-                        + Math.max(0, chamberN) * (CAVE_THRESHOLD_EXTRA * 1.25);
+        // 1. Spaghetti tunnels: intersection of two decorrelated 3D noise zero-isosurfaces
+        const nA = _noise3D(x * 0.022, y * 0.028, z * 0.022);
+        const nB = _noise3D((x + 1700) * 0.022, (y - 900) * 0.028, (z + 2300) * 0.022);
+        const spaghetti = (nA * nA + nB * nB) < 0.018;
 
-        if (Math.abs(density) < threshold) {
+        // 2. Cheese caverns: large open underground chambers at lower Y
+        let cheese = false;
+        if (!spaghetti && y <= -6) {
+          const cN = _noise3D((x - 3100) * 0.014, (y + 500) * 0.022, (z - 1900) * 0.014);
+          cheese = cN > 0.56;
+        }
+
+        if (spaghetti || cheese) {
+          _lightSources.delete(key);
           blockMap.delete(key);
 
-          // Prevent floating grass above the carved block
-          const aboveKey  = blockKey(x, y + 1, z);
-          const aboveData = blockMap.get(aboveKey);
-          if (aboveData && aboveData.type === 'grass') {
-            blockMap.delete(aboveKey);
+          // Deep underground lava lakes at y <= -54
+          if (y <= CAVE_LAVA_LEVEL) {
+            _setGenBlock(x, y, z, 'lava');
+          }
+
+          // Remove floating grass/flora directly above a surface cave breach
+          if (y >= maxY - 1) {
+            const aboveKey = blockKey(x, y + 1, z);
+            const above = blockMap.get(aboveKey);
+            if (above && (above.type === 'grass' || above.type === 'snow_grass' || isCrossMeshBlock(above.type))) {
+              blockMap.delete(aboveKey);
+            }
           }
         }
       }
@@ -950,90 +1083,229 @@ function _carveCaves(xStart, xEnd, zStart, zEnd, CS, surfaceY, minYOverride = nu
   }
 }
 
-// ── _generateChunk (interno) ──────────────────────────────────────
-//  Rellena blockMap con el terreno de un chunk usando Fractal
-//  Brownian Motion de 3 octavas, luego talla cuevas con ruido 3D.
-//  Usa { rebuild: false } en todos los addBlock → la malla la
-//  construye updateChunks() después.
+function _pickBaseStone(x, y, z) {
+  // Irregular Minecraft Bedrock floor: 100% at -64, tapering -63..-61
+  if (y === -63 && hash3D(x, y, z, 3) < 0.75) return 'bedrock';
+  if (y === -62 && hash3D(x, y, z, 5) < 0.50) return 'bedrock';
+  if (y === -61 && hash3D(x, y, z, 7) < 0.25) return 'bedrock';
 
-function _generateChunk(cx, cz, minY = -63) {
-  const CS     = CONFIG.CHUNK_SIZE;
-  const xStart = cx * CS, xEnd = xStart + CS;
-  const zStart = cz * CS, zEnd = zStart + CS;
-
-  // Almacén de alturas de superficie para la pasada de cuevas (admite Y negativo)
-  const surfaceY = new Int16Array(CS * CS);
-
-  for (let x = xStart; x < xEnd; x++) {
-    for (let z = zStart; z < zEnd; z++) {
-      // ── Fractal Brownian Motion — 3 octavas de ruido ─────────────
-      //  Se usan escalas explícitas (multiplicación) en lugar de
-      //  divisiones para garantizar resultados bit-a-bit idénticos
-      //  en coordenadas negativas y positivas (cuadrantes X−/Z−)
-      //  y evitar cualquier asimetría numérica entre clientes.
-      //
-      //  ESCALAS:  0.01  →  formas masivas (continentes, valles)
-      //            0.033 →  colinas de escala media
-      //            0.10  →  detalles finos de superficie
-      const maxY = _getSurfaceHeight(x, z);
-      surfaceY[(x - xStart) * CS + (z - zStart)] = maxY;
-
-      // Bedrock fijo en el fondo del mundo
-      _setGeneratedBlock(x, -64, z, 'stone');
-
-      // Relleno sólido desde y=-63 hasta la superficie (base de subsuelo profundo)
-      for (let y = minY; y <= maxY; y++) {
-        _setGeneratedBlock(x, y, z, 'stone');
-      }
-
-      // Acabado superficial: capa superior de césped y subsuperficie de tierra.
-      // Se aplica después del relleno de piedra para preservar el bioma de superficie.
-      if (maxY > -63) {
-        _setGeneratedBlock(x, maxY, z, 'grass');
-      }
-      for (let y = Math.max(-63, maxY - 4); y < maxY; y++) {
-        _setGeneratedBlock(x, y, z, 'dirt');
-      }
-
-      // Probabilidad de árbol: usar el mismo noise como pseudo-RNG
-      // en lugar de Math.random() global (no seeded) para que todos
-      // los clientes coloquen árboles en las mismas posiciones.
-      const treeRng = (_noise2D(x * 3.7, z * 3.7) + 1) * 0.5;
-      if (maxY >= 6 && treeRng < 0.015) {
-        _generateTree(x, maxY, z);
-      }
-    }
+  // Caves & Cliffs Deepslate transition around y = -24..-32
+  if (y <= -32) return 'deepslate';
+  if (y <= -24) {
+    const t = (-24 - y) / 8; // 0 at -24, 1 at -32
+    if (hash3D(x, y, z, 19) < t) return 'deepslate';
   }
-
-  // ── Pasada 2: tallar cuevas en piedra/tierra ────────────────────
-  _carveCaves(xStart, xEnd, zStart, zEnd, CS, surfaceY, minY);
+  return 'stone';
 }
 
-function _deepenChunk(cx, cz, currentMinY, targetMinY) {
-  if (targetMinY >= currentMinY) return;
+function _applyChunkDeltas(cx, cz) {
+  if (_worldDeltas.size === 0) return;
+  const CS = CONFIG.CHUNK_SIZE;
+  const xStart = cx * CS, xEnd = xStart + CS;
+  const zStart = cz * CS, zEnd = zStart + CS;
 
+  for (const delta of _worldDeltas.values()) {
+    if (delta.x < xStart || delta.x >= xEnd || delta.z < zStart || delta.z >= zEnd) continue;
+    if (delta.type === null) {
+      removeBlock(delta.x, delta.y, delta.z, { rebuild: false, recordDelta: false });
+    } else {
+      const n = delta.normal ? new THREE.Vector3(delta.normal.x, delta.normal.y, delta.normal.z) : null;
+      if (blockMap.has(blockKey(delta.x, delta.y, delta.z))) {
+        removeBlock(delta.x, delta.y, delta.z, { rebuild: false, recordDelta: false });
+      }
+      addBlock(delta.x, delta.y, delta.z, delta.type, n, { rebuild: false, recordDelta: false });
+    }
+  }
+}
+
+function _generateChunk(cx, cz) {
   const CS     = CONFIG.CHUNK_SIZE;
   const xStart = cx * CS, xEnd = xStart + CS;
   const zStart = cz * CS, zEnd = zStart + CS;
+
   const surfaceY = new Int16Array(CS * CS);
 
+  // Pass 1: Column terrain, biomes, rivers, beaches, trees & flora
   for (let x = xStart; x < xEnd; x++) {
     for (let z = zStart; z < zEnd; z++) {
-      const maxY = _getSurfaceHeight(x, z);
+      const c     = _sampleColumnClimate(x, z);
+      const maxY  = getSurfaceHeightAt(x, z);
+      const biome = getBiomeAt(x, z);
+      const isRiver = c.continental > -0.26 && Math.abs(c.riverN) < 0.055;
       surfaceY[(x - xStart) * CS + (z - zStart)] = maxY;
 
-      const fillTop = Math.min(currentMinY - 1, maxY);
-      for (let y = targetMinY; y <= fillTop; y++) {
-        if (!hasBlock(x, y, z)) _setGeneratedBlock(x, y, z, 'stone');
+      // 100% solid indestructible bedrock at y = -64
+      _setGenBlock(x, -64, z, 'bedrock');
+
+      // Subsurface base stone / deepslate / irregular bedrock
+      const exposedRock = (biome === 'mountains' || biome === 'snowy_peaks') && maxY >= 20;
+      const subDepth = exposedRock ? 0 : 4;
+      const stoneTop = maxY - subDepth;
+      for (let y = -63; y <= stoneTop; y++) {
+        _setGenBlock(x, y, z, _pickBaseStone(x, y, z));
+      }
+
+      // Surface & subsurface layers
+      if (maxY < SEA_LEVEL) {
+        // Riverbed / Ocean bed: clay patches, gravel, sand
+        const clayN = _noise2D((x + 6100) * 0.08, (z - 6100) * 0.08);
+        const bedType = clayN > 0.48 ? 'clay'
+                      : hash2D(x, z, 223) < 0.35 ? 'gravel'
+                      : 'sand';
+        for (let y = Math.max(-63, stoneTop + 1); y <= maxY; y++) {
+          _setGenBlock(x, y, z, bedType);
+        }
+        for (let y = maxY + 1; y <= SEA_LEVEL; y++) {
+          if (y === SEA_LEVEL && (biome === 'snowy_peaks' || (biome === 'taiga' && hash2D(x, z, 227) < 0.30))) {
+            _setGenBlock(x, y, z, 'ice');
+          } else {
+            _setGenBlock(x, y, z, 'water');
+          }
+        }
+      } else if (biome === 'desert') {
+        for (let y = Math.max(-63, stoneTop + 1); y <= maxY; y++) {
+          _setGenBlock(x, y, z, 'sand');
+        }
+        if (maxY >= SEA_LEVEL + 1 && hash2D(x, z, 307) < 0.007) {
+          const cH = 2 + ((hash2D(x, z, 311) * 2) | 0);
+          for (let cy = 1; cy <= cH; cy++) {
+            _setGenBlock(x, maxY + cy, z, 'cactus');
+          }
+        }
+      } else if (biome === 'beach' || (isRiver && maxY <= SEA_LEVEL + 1) || (maxY <= SEA_LEVEL + 1 && biome !== 'taiga' && biome !== 'snowy_peaks')) {
+        // Sandy / gravel riverbanks & beaches
+        const bankType = (isRiver && hash2D(x, z, 239) < 0.25) ? 'gravel' : 'sand';
+        for (let y = Math.max(-63, stoneTop + 1); y <= maxY; y++) {
+          _setGenBlock(x, y, z, bankType);
+        }
+        // Sugar cane along water edges (maxY === SEA_LEVEL)
+        if (maxY === SEA_LEVEL && hash2D(x, z, 317) < 0.035) {
+          const scH = 2 + ((hash2D(x, z, 319) * 2) | 0);
+          for (let sy = 1; sy <= scH; sy++) {
+            _setGenBlock(x, maxY + sy, z, 'sugar_cane');
+          }
+        }
+      } else if (biome === 'snowy_peaks') {
+        for (let y = Math.max(-63, stoneTop + 1); y < maxY; y++) {
+          _setGenBlock(x, y, z, maxY >= 20 ? 'stone' : 'dirt');
+        }
+        _setGenBlock(x, maxY, z, maxY >= 16 ? 'snow' : 'snow_grass');
+      } else if (biome === 'mountains') {
+        for (let y = Math.max(-63, stoneTop + 1); y < maxY; y++) {
+          _setGenBlock(x, y, z, maxY >= 20 ? 'stone' : 'dirt');
+        }
+        const topBlk = maxY >= 28 ? 'snow' : maxY >= 19 ? 'stone' : 'grass';
+        _setGenBlock(x, maxY, z, topBlk);
+      } else if (biome === 'taiga') {
+        for (let y = Math.max(-63, stoneTop + 1); y < maxY; y++) {
+          _setGenBlock(x, y, z, 'dirt');
+        }
+        _setGenBlock(x, maxY, z, maxY >= 12 ? 'snow_grass' : 'grass');
+        if (maxY >= SEA_LEVEL + 1 && hash2D(x, z, 331) < 0.017) {
+          _generateTree(x, maxY, z, 'spruce');
+        }
+      } else {
+        // Plains, Forest & Birch Forest
+        for (let y = Math.max(-63, stoneTop + 1); y < maxY; y++) {
+          _setGenBlock(x, y, z, 'dirt');
+        }
+        _setGenBlock(x, maxY, z, 'grass');
+
+        const treeChance = biome === 'forest' ? 0.022
+                         : biome === 'birch_forest' ? 0.020
+                         : 0.0045;
+        const tRoll = hash2D(x, z, 349);
+        if (maxY >= SEA_LEVEL + 2 && tRoll < treeChance) {
+          const variant = biome === 'birch_forest'
+            ? (hash2D(x, z, 353) < 0.85 ? 'birch' : 'oak')
+            : (hash2D(x, z, 353) < 0.25 ? 'birch' : 'oak');
+          _generateTree(x, maxY, z, variant);
+        } else if (maxY >= SEA_LEVEL + 1 && !hasBlock(x, maxY + 1, z)) {
+          const fRoll = hash2D(x, z, 367);
+          if (fRoll < 0.095) {
+            _setGenBlock(x, maxY + 1, z, 'tall_grass');
+          } else if (fRoll < 0.107) {
+            _setGenBlock(x, maxY + 1, z, 'flower_red');
+          } else if (fRoll < 0.119) {
+            _setGenBlock(x, maxY + 1, z, 'flower_yellow');
+          }
+        }
       }
     }
   }
 
-  _carveCaves(xStart, xEnd, zStart, zEnd, CS, surfaceY, targetMinY, currentMinY - 1);
+  // Pass 2: Place authentic 3D ore veins & underground gravel/dirt pockets
+  _placeOreVeins(cx, cz, xStart, zStart, CS);
+
+  // Pass 3: Carve spaghetti + cheese caves and fill deep lava lakes (y <= -54)
+  _carveCaves(xStart, xEnd, zStart, zEnd, CS, surfaceY);
+
+  // Pass 4: Apply saved / multiplayer deltas for this chunk
+  _applyChunkDeltas(cx, cz);
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  SERIALIZACION / DESERIALIZACION
+//  updateChunks — Circular Render Distance & Time-Budgeted Streaming
+// ═══════════════════════════════════════════════════════════════
+
+export function updateChunks(playerX, playerZ, playerY = 0) {
+  const CS = CONFIG.CHUNK_SIZE;
+  const RD = Math.max(2, Math.min(12, Math.round(SETTINGS?.renderDistance ?? CONFIG.RENDER_DISTANCE)));
+  const loadMaxSq   = RD * RD + 1;
+  const unloadR     = RD + 1; // 1-chunk hysteresis buffer prevents boundary thrashing
+  const unloadMaxSq = unloadR * unloadR + 1;
+
+  const cx = Math.floor(playerX / CS);
+  const cz = Math.floor(playerZ / CS);
+  _lastChunkX = cx;
+  _lastChunkZ = cz;
+
+  // Stage 1: circular unload outside (RD + 1)
+  for (const [key, entry] of Array.from(_chunkMeshes)) {
+    const [kcx, kcz] = key.split(',').map(Number);
+    const dx = kcx - cx;
+    const dz = kcz - cz;
+    if (dx * dx + dz * dz > unloadMaxSq) {
+      _unloadChunkVisuals(key, entry);
+    }
+  }
+
+  // Stage 2: collect missing chunks within circular RD, sorted nearest-first
+  const pending = [];
+  for (let dx = -RD; dx <= RD; dx++) {
+    for (let dz = -RD; dz <= RD; dz++) {
+      const distSq = dx * dx + dz * dz;
+      if (distSq > loadMaxSq) continue;
+      const key = chunkKey(cx + dx, cz + dz);
+      if (!_chunkMeshes.has(key)) {
+        pending.push({ cx: cx + dx, cz: cz + dz, distSq, key });
+      }
+    }
+  }
+  if (pending.length === 0) return;
+
+  pending.sort((a, b) => a.distSq - b.distSq);
+
+  // Stage 3: time-budgeted streaming (<= 8ms, max 2 chunks/frame)
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const maxPerFrame = Math.min(2, pending.length);
+
+  for (let i = 0; i < maxPerFrame; i++) {
+    const item = pending[i];
+    if (!_generatedChunks.has(item.key)) {
+      _generateChunk(item.cx, item.cz);
+      _generatedChunks.add(item.key);
+      _chunkMinYGenerated.set(item.key, -63);
+    }
+    buildChunkMesh(item.cx, item.cz);
+
+    const elapsed = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
+    if (elapsed >= 8.0) break;
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  SERIALIZATION / DESERIALIZATION (V1 & V2)
 // ═══════════════════════════════════════════════════════════════
 
 export function serializeWorld() {
@@ -1047,25 +1319,27 @@ export function serializeWorld() {
 }
 
 export function deserializeWorld(blocksArray) {
-  // ── Paso 1: vaciar el mundo actual ──────────────────────────────
-  //  Descargar todas las mallas visuales primero
   for (const [key, entry] of Array.from(_chunkMeshes)) {
     _unloadChunkVisuals(key, entry);
   }
-  //  Luego eliminar todos los bloques (incluyendo dispose de torches)
-  for (const key of Array.from(blockMap.keys())) {
-    const data = blockMap.get(key);
-    removeBlock(data.x, data.y, data.z, { rebuild: false });
+  for (const data of Array.from(blockMap.values())) {
+    removeBlock(data.x, data.y, data.z, { rebuild: false, recordDelta: false });
   }
 
-  // Resetear estado de chunks
   _generatedChunks.clear();
   _chunkMinYGenerated.clear();
+  _worldDeltas.clear();
+  _lightSources.clear();
+  _activeFluids.clear();
+  _leafDecayQueue.length = 0;
+  _leafDecaySet.clear();
   _lastChunkX = null;
   _lastChunkZ = null;
 
-  // ── Paso 2: reconstruir desde el array serializado ───────────────
+  if (!Array.isArray(blocksArray) || blocksArray.length === 0) return;
+
   for (const entry of blocksArray) {
+    if (typeof entry !== 'string') continue;
     const parts = entry.split(':');
     if (parts.length < 2) continue;
 
@@ -1081,69 +1355,162 @@ export function deserializeWorld(blocksArray) {
       const nc = parts[2].split(',');
       if (nc.length === 3) {
         const nx = Number(nc[0]), ny = Number(nc[1]), nz = Number(nc[2]);
-        if (!isNaN(nx) && !isNaN(ny) && !isNaN(nz))
+        if (!isNaN(nx) && !isNaN(ny) && !isNaN(nz)) {
           normal = new THREE.Vector3(nx, ny, nz);
+        }
       }
     }
 
-    addBlock(x, y, z, type, normal, { rebuild: false });
+    addBlock(x, y, z, type, normal, { rebuild: false, recordDelta: false });
   }
 
-  // ── Paso 3: marcar chunks presentes en el save como generados ────
-  //  updateChunks() no regenerará terreno encima de bloques cargados.
   const CS = CONFIG.CHUNK_SIZE;
   for (const data of blockMap.values()) {
-    const key = chunkKey(
-      Math.floor(data.x / CS),
-      Math.floor(data.z / CS),
-    );
+    const key = chunkKey(Math.floor(data.x / CS), Math.floor(data.z / CS));
     _generatedChunks.add(key);
     _chunkMinYGenerated.set(key, -63);
   }
 
-  // ── Paso 4: construir mallas para todos los chunks del save ──────
-  //  buildChunkMesh() es ahora O(16.384) por chunk → rápido incluso
-  //  con muchos chunks guardados.
   for (const key of _generatedChunks) {
     const [ccx, ccz] = key.split(',').map(Number);
     buildChunkMesh(ccx, ccz);
   }
 }
+
+export function serializeWorldV2() {
+  return {
+    version: 2,
+    seed   : _noiseSeed,
+    deltas : Array.from(_worldDeltas.values()),
+  };
+}
+
+export function applyWorldDeltas(deltas) {
+  if (!Array.isArray(deltas) || deltas.length === 0) return;
+
+  const CS = CONFIG.CHUNK_SIZE;
+  const dirtyChunks = new Set();
+
+  for (const d of deltas) {
+    if (!d || typeof d !== 'object') continue;
+    const x = Number(d.x), y = Number(d.y), z = Number(d.z);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+
+    const type = d.type === null ? null : resolveBlockId(d.type);
+    if (d.type !== null && !type) continue;
+
+    const normal = d.normal ? { x: Number(d.normal.x), y: Number(d.normal.y), z: Number(d.normal.z) } : null;
+    const key = blockKey(x, y, z);
+    _worldDeltas.set(key, { x, y, z, type, normal });
+
+    const cx = Math.floor(x / CS);
+    const cz = Math.floor(z / CS);
+    const cKey = chunkKey(cx, cz);
+
+    if (_generatedChunks.has(cKey)) {
+      if (type === null) {
+        removeBlock(x, y, z, { rebuild: false, recordDelta: false });
+      } else {
+        if (blockMap.has(key)) {
+          removeBlock(x, y, z, { rebuild: false, recordDelta: false });
+        }
+        const nVec = normal ? new THREE.Vector3(normal.x, normal.y, normal.z) : null;
+        addBlock(x, y, z, type, nVec, { rebuild: false, recordDelta: false });
+      }
+      dirtyChunks.add(cKey);
+      const lx = ((x % CS) + CS) % CS;
+      const lz = ((z % CS) + CS) % CS;
+      if (lx === 0)      dirtyChunks.add(chunkKey(cx - 1, cz));
+      if (lx === CS - 1) dirtyChunks.add(chunkKey(cx + 1, cz));
+      if (lz === 0)      dirtyChunks.add(chunkKey(cx, cz - 1));
+      if (lz === CS - 1) dirtyChunks.add(chunkKey(cx, cz + 1));
+    }
+  }
+
+  for (const cKey of dirtyChunks) {
+    if (_chunkMeshes.has(cKey)) {
+      const [ccx, ccz] = cKey.split(',').map(Number);
+      buildChunkMesh(ccx, ccz);
+    }
+  }
+}
+
+export function deserializeWorldV2(data) {
+  if (Array.isArray(data)) {
+    deserializeWorld(data);
+    return;
+  }
+
+  // Clear existing world
+  deserializeWorld([]);
+
+  if (!data || typeof data !== 'object') return;
+  if (typeof data.seed === 'number' && Number.isFinite(data.seed)) {
+    setNoiseSeed(data.seed);
+  }
+  if (Array.isArray(data.deltas)) {
+    applyWorldDeltas(data.deltas);
+  }
+}
+
 // ═══════════════════════════════════════════════════════════════
-//  updateFluids — Motor de fluidos (agua) Fase 1
-//  ─────────────────────────────────────────────────────────────
-//  Itera sobre todos los bloques 'water' en blockMap y propaga:
-//    a) Hacia abajo (y-1): si vacío o no sólido → agua con level=8
-//    b) Horizontalmente (±x, ±z): si el bloque de abajo es sólido
-//       y el nivel actual > 1 → agua con level-1
-//
-//  Optimización: acumula chunks modificados y reconstruye sus
-//  mallas una sola vez al final del tick.
+//  updateFluids — Active-Set Fluid Simulation (Water & Lava)
 // ═══════════════════════════════════════════════════════════════
 
+const HORIZ_DIRS = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
 export function updateFluids() {
+  if (_activeFluids.size === 0) return;
+
+  _fluidTick++;
   const CS = CONFIG.CHUNK_SIZE;
   const dirtyChunks = new Set();
   const pendingRemovals = [];
+  const nextActive = new Set();
 
-  const waterBlocks = [];
-  for (const data of blockMap.values()) {
-    if (data.type === 'water') waterBlocks.push(data);
+  // Snapshot active set to iterate safely
+  const currentKeys = Array.from(_activeFluids);
+  _activeFluids.clear();
+
+  function markDirty(x, z) {
+    const ccx = Math.floor(x / CS);
+    const ccz = Math.floor(z / CS);
+    dirtyChunks.add(chunkKey(ccx, ccz));
+    const lx = ((x % CS) + CS) % CS;
+    const lz = ((z % CS) + CS) % CS;
+    if (lx === 0)      dirtyChunks.add(chunkKey(ccx - 1, ccz));
+    if (lx === CS - 1) dirtyChunks.add(chunkKey(ccx + 1, ccz));
+    if (lz === 0)      dirtyChunks.add(chunkKey(ccx, ccz - 1));
+    if (lz === CS - 1) dirtyChunks.add(chunkKey(ccx, ccz + 1));
   }
 
-  for (const data of waterBlocks) {
+  for (let i = 0; i < currentKeys.length; i++) {
+    const key = currentKeys[i];
+    const data = blockMap.get(key);
+    if (!data || !isLiquidBlock(data.type)) continue;
+
+    const fluidType = data.type;
+    const isLava    = (fluidType === 'lava');
+    const maxLevel  = 8;
+    const step      = isLava ? 2 : 1;
+
+    // Lava flows 3x slower than water
+    if (isLava && (_fluidTick % 3 !== 0)) {
+      nextActive.add(key);
+      continue;
+    }
+
     const { x, y, z, waterLevel } = data;
 
-    // ── Retracción: bloques no-fuente sin soporte se secan ──────
+    // 1. Retraction for non-source fluid blocks without upstream support
     if (!data.isSource) {
       const above = blockMap.get(blockKey(x, y + 1, z));
-      let supported = above && above.type === 'water';
+      let supported = Boolean(above && above.type === fluidType);
 
-      if (!supported && waterLevel < 8) {
-        const horizDirs = [[1,0],[-1,0],[0,1],[0,-1]];
-        for (const [dx, dz] of horizDirs) {
-          const n = blockMap.get(blockKey(x + dx, y, z + dz));
-          if (n && n.type === 'water' && n.waterLevel > waterLevel) {
+      if (!supported && waterLevel < maxLevel) {
+        for (let d = 0; d < 4; d++) {
+          const n = blockMap.get(blockKey(x + HORIZ_DIRS[d][0], y, z + HORIZ_DIRS[d][1]));
+          if (n && n.type === fluidType && n.waterLevel > waterLevel) {
             supported = true;
             break;
           }
@@ -1151,108 +1518,111 @@ export function updateFluids() {
       }
 
       if (!supported) {
-        pendingRemovals.push({ x, y, z });
+        pendingRemovals.push({ x, y, z, fluidType });
         continue;
       }
     }
 
-    // ── Expansión: propagación normal ───────────────────────────
-    const belowKey = blockKey(x, y - 1, z);
-    const below = blockMap.get(belowKey);
+    // 2. Downward flow (clamped strictly above bedrock y = -64)
+    if (y - 1 > -64) {
+      const belowKey = blockKey(x, y - 1, z);
+      const below = blockMap.get(belowKey);
 
-    if (!below || (below.type !== 'water' && !below.isSolid)) {
-      if (below && below.type !== 'water') {
-        removeBlock(x, y - 1, z, { rebuild: false });
-        dirtyChunks.add(chunkKey(Math.floor(x / CS), Math.floor(z / CS)));
+      if (!below || (!below.isSolid && below.type !== fluidType)) {
+        if (below && below.type !== fluidType) {
+          removeBlock(x, y - 1, z, { rebuild: false, recordDelta: false });
+        }
+        addBlock(x, y - 1, z, fluidType, null, {
+          rebuild: false,
+          recordDelta: false,
+          waterLevel: maxLevel,
+          isSource: false,
+        });
+        nextActive.add(belowKey);
+        markDirty(x, z);
+        continue;
       }
-      if (!blockMap.has(belowKey)) {
-        addBlock(x, y - 1, z, 'water', null, { rebuild: false, waterLevel: 8, isSource: false });
-        dirtyChunks.add(chunkKey(Math.floor(x / CS), Math.floor(z / CS)));
-      }
-    } else if (below && below.isSolid) {
-      if (waterLevel > 1) {
-        const horizDirs = [[1,0],[-1,0],[0,1],[0,-1]];
-        for (const [dx, dz] of horizDirs) {
-          const nx = x + dx;
-          const nz = z + dz;
-          const neighborKey = blockKey(nx, y, nz);
-          const neighbor = blockMap.get(neighborKey);
 
-          if (!neighbor) {
-            addBlock(nx, y, nz, 'water', null, { rebuild: false, waterLevel: waterLevel - 1, isSource: false });
-            dirtyChunks.add(chunkKey(Math.floor(nx / CS), Math.floor(nz / CS)));
-          } else if (!neighbor.isSolid && neighbor.type !== 'water') {
-            removeBlock(nx, y, nz, { rebuild: false });
-            addBlock(nx, y, nz, 'water', null, { rebuild: false, waterLevel: waterLevel - 1, isSource: false });
-            dirtyChunks.add(chunkKey(Math.floor(nx / CS), Math.floor(nz / CS)));
+      // 3. Horizontal flow when resting on a solid block
+      if (below.isSolid && waterLevel > step) {
+        for (let d = 0; d < 4; d++) {
+          const nx = x + HORIZ_DIRS[d][0];
+          const nz = z + HORIZ_DIRS[d][1];
+          const nKey = blockKey(nx, y, nz);
+          const neighb = blockMap.get(nKey);
+
+          if (!neighb || (!neighb.isSolid && neighb.type !== fluidType)) {
+            if (neighb && neighb.type !== fluidType) {
+              removeBlock(nx, y, nz, { rebuild: false, recordDelta: false });
+            }
+            addBlock(nx, y, nz, fluidType, null, {
+              rebuild: false,
+              recordDelta: false,
+              waterLevel: waterLevel - step,
+              isSource: false,
+            });
+            nextActive.add(nKey);
+            markDirty(nx, nz);
           }
         }
       }
     }
   }
 
-  // ── Aplicar eliminaciones de corrientes sin soporte ───────────
-  for (const { x, y, z } of pendingRemovals) {
-    removeBlock(x, y, z, { rebuild: false });
-    dirtyChunks.add(chunkKey(Math.floor(x / CS), Math.floor(z / CS)));
+  // Apply unsupported fluid retractions and wake their neighbors
+  for (let i = 0; i < pendingRemovals.length; i++) {
+    const { x, y, z } = pendingRemovals[i];
+    removeBlock(x, y, z, { rebuild: false, recordDelta: false });
+    markDirty(x, z);
+    _wakeAdjacentFluids(x, y, z);
   }
 
-  for (const key of dirtyChunks) {
-    const [ccx, ccz] = key.split(',').map(Number);
-    buildChunkMesh(ccx, ccz);
+  for (const k of nextActive) _activeFluids.add(k);
+
+  for (const cKey of dirtyChunks) {
+    if (_chunkMeshes.has(cKey)) {
+      const [ccx, ccz] = cKey.split(',').map(Number);
+      buildChunkMesh(ccx, ccz);
+    }
   }
 }
 
 // ═══════════════════════════════════════════════════════════════
-//  checkLeafDecay — Simulación de caída de hojas
-//  ─────────────────────────────────────────────────────────────
-//  Cada frame muestrea 20 bloques al azar del blockMap.
-//  Si el bloque es de tipo 'leaves' y no hay ningún bloque 'wood'
-//  dentro de un radio de 4 bloques (cubo 9×9×9 centrado en él),
-//  el bloque se destruye, propagando la caída naturalmente.
-//
-//  DISEÑO:
-//  • Muestreo aleatorio → O(20) por frame, sin iterar blockMap completo.
-//  • Radio Manhattan 4 → cubre la distancia máxima tronco↔hoja en
-//    árboles de trunkHeight=6 + radio de copa=2: 6+2=8>4, pero en
-//    la práctica las hojas más lejanas del tronco están a ≤4 bloques
-//    en XZ, por lo que el radio 4 basta sin falsos positivos.
-//  • removeBlock() con rebuild=true por defecto → buildChunkMesh()
-//    se ejecuta para ese chunk inmediatamente, actualizando la malla.
+//  checkLeafDecay — O(1) Queued Leaf Decay (No blockMap Scan!)
 // ═══════════════════════════════════════════════════════════════
 
 export function checkLeafDecay() {
-  if (blockMap.size === 0) return;
+  if (_leafDecayQueue.length === 0) return;
 
-  // Convertir las claves a array UNA sola vez y elegir 20 al azar
-  const keys  = Array.from(blockMap.keys());
-  const total = keys.length;
+  const MAX_PER_TICK = 4;
+  let processed = 0;
 
-  for (let i = 0; i < 20; i++) {
-    const key  = keys[(Math.random() * total) | 0];
+  while (processed < MAX_PER_TICK && _leafDecayQueue.length > 0) {
+    const key = _leafDecayQueue.shift();
+    _leafDecaySet.delete(key);
+
     const data = blockMap.get(key);
-    if (!data || data.type !== 'leaves') continue;
+    if (!data || !isLeafBlock(data.type)) continue;
 
+    processed++;
     const { x, y, z } = data;
-    let hasWoodNearby  = false;
+    let hasLogNearby = false;
 
-    // Buscar madera en un cubo de radio 4 (9×9×9 = 729 comprobaciones máx)
-    // Cada comprobación es un Map.get → O(1). Total: ≤729 por hoja muestreada.
     outer:
     for (let dx = -4; dx <= 4; dx++) {
       for (let dy = -4; dy <= 4; dy++) {
         for (let dz = -4; dz <= 4; dz++) {
           const n = blockMap.get(blockKey(x + dx, y + dy, z + dz));
-          if (n && n.type === 'wood') {
-            hasWoodNearby = true;
+          if (n && isLogBlock(n.type)) {
+            hasLogNearby = true;
             break outer;
           }
         }
       }
     }
 
-    if (!hasWoodNearby) {
-      removeBlock(x, y, z);
+    if (!hasLogNearby) {
+      removeBlock(x, y, z, { rebuild: true, recordDelta: false });
     }
   }
 }

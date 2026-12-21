@@ -2,38 +2,65 @@
 //  src/main.js  —  Punto de entrada de VibeCraft
 //  ─────────────────────────────────────────────────────────────
 //  Responsabilidades EXCLUSIVAS de este archivo:
-//    1. Crear y configurar Renderer, Scene y Camera
-//    2. Configurar la iluminación (AmbientLight + DirectionalLight)
-//    3. Inicializar PointerLockControls
-//    4. Orquestar la inicialización de todos los módulos
-//    5. Gestionar el resize de ventana
+//    1. Crear y configurar Renderer, Scene, Camera e Iluminación
+//    2. Inicializar PointerLockControls y aplicar SETTINGS
+//    3. Orquestar la inicialización de todos los módulos y callbacks
+//    4. Gestionar el Gestor de Mundos (v1/v2), Multijugador y Menú
+//    5. Gestionar el resize de ventana y comandos de chat
 //    6. Ejecutar el bucle de animación principal (requestAnimationFrame)
-//
-//  NO contiene lógica de juego. Cada sistema vive en su módulo.
-//
-//  CAMBIOS v0.3.2:
-//    • Import de updateParticles desde particles.js
-//    • Llamada a updateParticles(dt, scene) en el bucle animate()
 // ═══════════════════════════════════════════════════════════════
 
 import * as THREE from 'three';
 import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 
-import { CONFIG }                           from './config.js';
-import { initWorld, updateChunks, resetChunks, blockMap, hasBlock,
-         serializeWorld, deserializeWorld,
-         checkLeafDecay, updateFluids }      from './world.js';
-import { initPlayer, updatePhysics, player } from './player.js';
-import { initInteraction, updateRaycaster, getTargetBlock } from './interaction.js';
-import { initUI, updateHUD }                from './ui.js';
+import { CONFIG, SETTINGS }                 from './config.js';
+import { BLOCKS, resolveBlockId, isSolidBlock } from './blocks.js';
+import {
+  initWorld, updateChunks, resetChunks, blockMap, hasBlock, getBlockType,
+  setNoiseSeed, getBiomeAt, getSurfaceHeightAt,
+  serializeWorld, deserializeWorld,
+  serializeWorldV2, deserializeWorldV2, applyWorldDeltas,
+  checkLeafDecay, updateFluids,
+} from './world.js';
+import * as PlayerMod from './player.js';
+import {
+  initPlayer, updatePhysics, player,
+  setPlayerCallbacks, setGamemode, damagePlayer, respawnPlayer,
+  refreshPlayerArmSkin, resetInputState,
+} from './player.js';
+
+const setFirstPersonArmVisible = (visible) => {
+  if (typeof PlayerMod.setFirstPersonArmVisible === 'function') {
+    PlayerMod.setFirstPersonArmVisible(visible);
+  }
+};
+import {
+  initInteraction, updateRaycaster, updateInteraction,
+  getTargetBlock, setInteractionCallbacks,
+} from './interaction.js';
+import {
+  initUI, updateHUD, updateHealthHungerUI, openCraftingTable,
+  setGamemodeUI, selectBlockType, giveItem, consumeCurrentItem,
+  getInventorySnapshot, loadInventorySnapshot,
+  showDeathScreen, hideDeathScreen, flashDamage,
+  openCreateWorldModal, escapeHtml, addChatMessage,
+} from './ui.js';
 import { Environment }                      from './environment.js';
-import { getAllWorlds, saveWorld,
-         loadWorld,   deleteWorld }         from './storage.js';
-import { initMultiplayer, sendUpdate,
-         updateOtherPlayers,
-         sendAdminTimeUpdate }              from './multiplayer.js';
-import { initAudio, resumeAudio }           from './audio.js';
-import { updateParticles }                  from './particles.js';
+import {
+  getAllWorlds, saveWorld, loadWorld, deleteWorld,
+} from './storage.js';
+import {
+  initMultiplayer, disconnectMultiplayer, sendUpdate,
+  updateOtherPlayers, sendAdminTimeUpdate,
+} from './multiplayer.js';
+import {
+  initAudio, resumeAudio, setMasterVolume,
+} from './audio.js';
+import { updateParticles, clearParticles }  from './particles.js';
+import {
+  initMobs, updateMobs, clearMobs, getMobCount,
+} from './mobs.js';
+import { configureRendererShaders }         from './shaders.js';
 
 // ═══════════════════════════════════════════════════════════════
 //  🖥️  RENDERER
@@ -42,8 +69,9 @@ import { updateParticles }                  from './particles.js';
 const renderer = new THREE.WebGLRenderer({ antialias: false });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
+renderer.shadowMap.enabled = SETTINGS.shadows;
 renderer.shadowMap.type    = THREE.PCFSoftShadowMap;
+configureRendererShaders(renderer, SETTINGS.shaders ?? true);
 document.body.appendChild(renderer.domElement);
 
 // ═══════════════════════════════════════════════════════════════
@@ -51,57 +79,43 @@ document.body.appendChild(renderer.domElement);
 // ═══════════════════════════════════════════════════════════════
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x87CEEB);        // azul cielo
-const drawDistance = CONFIG.RENDER_DISTANCE * CONFIG.CHUNK_SIZE;
-// Niebla dinámica con límite inferior absoluto:
-// fogNear mínimo 62 → la niebla nunca alcanza las nubes del cénit (Y=60)
-// independientemente de cuán pequeño sea RENDER_DISTANCE.
+scene.background = new THREE.Color(0x87CEEB);
+const drawDistance = SETTINGS.renderDistance * CONFIG.CHUNK_SIZE;
 const fogNear = Math.max(drawDistance * 0.4, 62);
-scene.fog        = new THREE.Fog(0x87CEEB, fogNear, drawDistance - 4);
-// ── Calibración niebla + nubes ───────────────────────────────────
-//  CLOUD_Y=60, cámara en y≈3 → distancia vertical a la capa = ~57 u.
-//
-//  Con near=60 / far=120:
-//    • Nubes en vertical (dist ≈57 u)   → 0 % niebla  — completamente visibles
-//    • Nubes a 45° (dist ≈83 u)         → 38% niebla  — desvanecimiento suave
-//    • Nubes en horizonte (dist ≈115 u) → 92% niebla  — casi invisibles
-//    • Borde del grid (dist ≈1025 u)    → 100% niebla — completamente oculto
-//
-//  El terreno conserva un horizonte neblinoso natural (empieza a los 60 u
-//  en lugar de 40 u anteriores, ganando algo más de profundidad de campo).
+scene.fog = new THREE.Fog(0x87CEEB, fogNear, Math.max(fogNear + 8, drawDistance - 4));
 
 // ═══════════════════════════════════════════════════════════════
 //  📷  CÁMARA EN PRIMERA PERSONA
+//  far = 480 para que SkyDome (360), Sol/Luna (240) y Estrellas (260) nunca recorten.
 // ═══════════════════════════════════════════════════════════════
 
 const camera = new THREE.PerspectiveCamera(
-  75,
+  SETTINGS.fov,
   window.innerWidth / window.innerHeight,
   0.05,
-  200
+  480
 );
 
 // ═══════════════════════════════════════════════════════════════
 //  💡  ILUMINACIÓN
 // ═══════════════════════════════════════════════════════════════
 
-// [SIN CAMBIOS] — Environment tomará el control de color e intensidad en tiempo real.
 const ambientLight = new THREE.AmbientLight(0xffffff, 0.55);
 scene.add(ambientLight);
 
 const sunLight = new THREE.DirectionalLight(0xfffbe0, 0.85);
 sunLight.position.set(30, 60, 20);
-sunLight.castShadow                = true;
+sunLight.castShadow            = SETTINGS.shadows;
 sunLight.shadow.mapSize.set(2048, 2048);
-sunLight.shadow.camera.near        = 0.5;
-sunLight.shadow.camera.far         = 200;
-sunLight.shadow.camera.left        = -50;
-sunLight.shadow.camera.right       =  50;
-sunLight.shadow.camera.top         =  50;
-sunLight.shadow.camera.bottom      = -50;
-sunLight.shadow.bias               = -0.001;
+sunLight.shadow.camera.near    = 0.5;
+sunLight.shadow.camera.far     = 200;
+sunLight.shadow.camera.left    = -50;
+sunLight.shadow.camera.right   =  50;
+sunLight.shadow.camera.top     =  50;
+sunLight.shadow.camera.bottom  = -50;
+sunLight.shadow.bias           = -0.001;
 scene.add(sunLight);
-scene.add(sunLight.target);  // target debe estar en escena para posicionarse dinámicamente
+scene.add(sunLight.target);
 
 // ═══════════════════════════════════════════════════════════════
 //  🎮  POINTER LOCK CONTROLS
@@ -112,89 +126,321 @@ scene.add(controls.getObject());
 
 // ═══════════════════════════════════════════════════════════════
 //  🎮  ESTADO DE JUEGO — MENÚ vs JUGANDO
-//  ─────────────────────────────────────────────────────────────
-//  isMenuVisible = true   → menú principal activo
-//    • Física pausada          • Solo el panorama gira la cámara
-//    • Raycaster inactivo      • Environment se actualiza (día/noche)
-//  isMenuVisible = false  → jugador en control
-//    • Todo el pipeline normal
 // ═══════════════════════════════════════════════════════════════
+
 let isMenuVisible = true;
 
-// ── Configuración del panorama de fondo ──────────────────────────
-//  La cámara orbita alrededor del centro del mundo (WORLD_SIZE/2)
-//  a baja velocidad, replicando el panorama clásico de Minecraft.
-//
-//  PANO_SPEED: 0.025 rad/s → vuelta completa en ≈251 seg (≈4 min)
-//  PANO_RADIUS: 14 bloques → suficiente para ver el terreno sin
-//               salir de los 32×32 del mundo generado.
-//  PANO_HEIGHT: 4 unidades → cámara por encima del suelo (Y=0.5)
-//               apuntando ligeramente hacia abajo para ver el terreno.
-const PANO_CENTER = new THREE.Vector3(16, 4, 16);
+const PANO_CENTER = new THREE.Vector3(8, 16, 8);
 const PANO_RADIUS = 14;
-const PANO_SPEED  = 0.025;  // radianes/seg
-const PANO_PITCH  = -0.10;  // inclinación de cámara (negativo = mirar abajo)
+const PANO_SPEED  = 0.025;
+const PANO_PITCH  = -0.28;
 let   panoramaAngle = 0;
 
 // ═══════════════════════════════════════════════════════════════
-//  🔧  INICIALIZACIÓN DE MÓDULOS
+//  🌍  REFERENCIAS DOM Y ESTADO DEL MUNDO ACTIVO
+// ═══════════════════════════════════════════════════════════════
+
+const elBtnCol            = document.querySelector('.mc-btn-col');
+const elWorldMgr          = document.getElementById('world-manager');
+const elWorldsList        = document.getElementById('worlds-list');
+const elUnderwaterOverlay = document.getElementById('underwater-overlay');
+
+let currentWorldId   = null;
+let currentWorldName = '';
+let currentWorldIsV1 = false;
+
+// ═══════════════════════════════════════════════════════════════
+//  🔧  INICIALIZACIÓN DE MÓDULOS Y ENTORNO
 // ═══════════════════════════════════════════════════════════════
 
 initWorld(scene);
-// generateDefaultWorld() ya no se llama aquí:
-// cada mundo se carga/crea desde el Gestor de Mundos en los listeners de abajo.
+const environment = new Environment(scene, ambientLight, sunLight);
 
 initPlayer(controls, camera);
+setFirstPersonArmVisible(false);
 initInteraction(scene, controls);
-initUI(controls);
-// initMultiplayer() ya NO se llama aquí en el arranque.
-// Se invoca bajo demanda en startMultiplayer() cuando el jugador elige Multijugador.
-
-// ── Audio: debe inicializarse después de que la cámara exista ────
-//  initAudio añade el AudioListener como hijo de la cámara, por lo que
-//  la cámara ya debe estar creada (línea ~70 de este archivo).
-//  Se coloca aquí, con el resto de inits, antes del bucle de animación.
+initMobs(scene);
 initAudio(camera);
 
-// ═══════════════════════════════════════════════════════════════
-//  🏠  BOTÓN SINGLEPLAYER — transición Menú → Juego
-//  ─────────────────────────────────────────────────────────────
-//  Flujo al hacer clic:
-//    1. isMenuVisible = false → el animate() activa la física
-//    2. body.menu-active se elimina → CSS muestra el HUD
-//    3. controls.lock() → PointerLock activo, jugador en control
-//
-//  controls.lock() requiere un gesto de usuario (clic de ratón).
-//  Como el listener es mousedown/click en un botón, el navegador
-//  lo acepta como gesto válido.
-// ═══════════════════════════════════════════════════════════════
-//  🌍  GESTOR DE MUNDOS — referencias DOM y estado
-// ═══════════════════════════════════════════════════════════════
-const elBtnCol     = document.querySelector('.mc-btn-col');
-const elWorldMgr   = document.getElementById('world-manager');
-const elWorldsList = document.getElementById('worlds-list');
+// ── Aplicar SETTINGS globales (FOV, Render Distance, Volumen, Sombras, Shaders, Sensibilidad) ──
+function applyOptions(opts = SETTINGS) {
+  if (opts && opts !== SETTINGS) {
+    if (typeof opts.fov === 'number')            SETTINGS.fov            = opts.fov;
+    if (typeof opts.renderDistance === 'number') SETTINGS.renderDistance = opts.renderDistance;
+    if (typeof opts.sensitivity === 'number')    SETTINGS.sensitivity    = opts.sensitivity;
+    if (typeof opts.volume === 'number')         SETTINGS.volume         = opts.volume;
+    if (typeof opts.shadows === 'boolean')       SETTINGS.shadows        = opts.shadows;
+    if (typeof opts.shaders === 'boolean')       SETTINGS.shaders        = opts.shaders;
+  }
 
-// ── Estado global de la partida activa ──────────────────────────
-let currentWorldId   = null;
-let currentWorldName = '';
+  camera.fov = SETTINGS.fov;
+  camera.updateProjectionMatrix();
 
-// ── Lanzamiento de partida ───────────────────────────────────────
-//  resumeAudio() DEBE ir antes de controls.lock() porque ambas
-//  operaciones se producen dentro del mismo gesto de usuario (clic).
-//  El navegador concede el permiso de AudioContext.resume() solo
-//  mientras la pila de llamadas sigue siendo sincrónica respecto al
-//  evento original. controls.lock() no consume el gesto, pero por
-//  semántica y claridad mantenemos el audio primero.
+  environment.setRenderDistance(SETTINGS.renderDistance);
+  setMasterVolume(SETTINGS.volume);
+
+  const shadowsOn = Boolean(SETTINGS.shadows);
+  renderer.shadowMap.enabled = shadowsOn;
+  if (shadowsOn) renderer.shadowMap.needsUpdate = true;
+  environment.setShadowsEnabled(shadowsOn);
+
+  const shadersOn = SETTINGS.shaders !== false;
+  configureRendererShaders(renderer, shadersOn);
+  environment.setShadersEnabled?.(shadersOn);
+
+  if ('pointerSpeed' in controls) {
+    controls.pointerSpeed = SETTINGS.sensitivity;
+  }
+
+  if (opts && (opts.gamemode === 'creative' || opts.gamemode === 'survival')) {
+    setGamemode(opts.gamemode);
+  }
+}
+
+// ── Callbacks de Jugador ────────────────────────────────────────
+setPlayerCallbacks({
+  onDamage: () => flashDamage(),
+  onDeath: () => {
+    controls.unlock();
+    showDeathScreen(player.xp);
+  },
+  onRespawn: () => hideDeathScreen(),
+});
+
+// ── Callbacks de Interacción ────────────────────────────────────
+setInteractionCallbacks({
+  onOpenCrafting: () => openCraftingTable(controls),
+  onBlockBroken: (_type, _x, _y, _z, drop) => {
+    if (player.gamemode === 'survival' && drop) {
+      giveItem(drop, 1);
+    }
+  },
+  onBlockPlaced: () => {
+    if (player.gamemode === 'survival') {
+      consumeCurrentItem();
+    }
+  },
+  onPickBlock: (type) => selectBlockType(type),
+});
+
+// ── Comandos de Chat (/time, /gamemode, /tp, /give) ─────────────
+function handleChatCommand(cmd, args = []) {
+  if (cmd === 'time') {
+    const rawPhase = (args[0] === 'set' ? args[1] : args[0])?.toLowerCase();
+    const PHASE_ALIAS = {
+      day:      'noon',
+      noon:     'noon',
+      night:    'midnight',
+      midnight: 'midnight',
+      dawn:     'dawn',
+      dusk:     'dusk',
+    };
+    const phase = PHASE_ALIAS[rawPhase];
+    if (!phase) {
+      addChatMessage('Sistema', 'Uso: /time set day|noon|night|midnight|dawn|dusk');
+      return true;
+    }
+    environment.setTime(phase);
+    if (environment.isServerSynced) sendAdminTimeUpdate(environment.dayT);
+    addChatMessage('Sistema', `Hora cambiada a ${rawPhase}.`);
+    return true;
+  }
+
+  if (cmd === 'gamemode' || cmd === 'gm') {
+    const target = args[0]?.toLowerCase();
+    if (target === 'creative' || target === 'c' || target === '1') {
+      setGamemode('creative');
+      setGamemodeUI('creative');
+      addChatMessage('Sistema', 'Modo de juego cambiado a Creative.');
+      return true;
+    }
+    if (target === 'survival' || target === 's' || target === '0') {
+      setGamemode('survival');
+      setGamemodeUI('survival');
+      addChatMessage('Sistema', 'Modo de juego cambiado a Survival.');
+      return true;
+    }
+    addChatMessage('Sistema', 'Uso: /gamemode creative|survival|c|s');
+    return true;
+  }
+
+  if (cmd === 'tp') {
+    const x = Number(args[0]);
+    const y = Number(args[1]);
+    const z = Number(args[2]);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      addChatMessage('Sistema', 'Uso: /tp <x> <y> <z>');
+      return true;
+    }
+    player.position.set(x, y, z);
+    player.velocity.set(0, 0, 0);
+    controls.getObject().position.set(x, y + CONFIG.EYE_HEIGHT, z);
+    generateInitialChunks(x, z, 4);
+    addChatMessage('Sistema', `Teletransportado a (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}).`);
+    return true;
+  }
+
+  if (cmd === 'give') {
+    const blockArg = args[0]?.toLowerCase();
+    const count = Math.max(1, Math.min(64, parseInt(args[1], 10) || 1));
+    const id = resolveBlockId(blockArg);
+    if (!blockArg || !BLOCKS[id]) {
+      addChatMessage('Sistema', `Bloque desconocido: "${blockArg || ''}".`);
+      return true;
+    }
+    giveItem(id, count);
+    addChatMessage('Sistema', `Entregado ${count}× ${BLOCKS[id].name}.`);
+    return true;
+  }
+
+  return false;
+}
+
+// ── Inicialización de UI ────────────────────────────────────────
+initUI(controls, {
+  onSkinChanged: () => refreshPlayerArmSkin(),
+  onRespawn: () => {
+    spawnPlayerSafe();
+    respawnPlayer(player.position.x, player.position.y, player.position.z);
+    hideDeathScreen();
+    controls.lock();
+  },
+  onQuitToTitle: () => quitToMainMenu(),
+  onOptionsChange: (opts) => applyOptions(opts),
+  onChatCommand: (cmd, args) => handleChatCommand(cmd, args),
+});
+
+applyOptions(SETTINGS);
+
+// ═══════════════════════════════════════════════════════════════
+//  🌄  HELPERS DE GENERACIÓN DE CHUNKS, SPAWN Y GUARDADO V2
+// ═══════════════════════════════════════════════════════════════
+
+/**
+ * Genera sincrónicamente `count` chunks alrededor de (px, pz)
+ * para evitar caer al vacío al entrar o mostrar un cielo vacío en el menú.
+ */
+function generateInitialChunks(px, pz, count = 9) {
+  for (let i = 0; i < count; i++) {
+    updateChunks(px, pz, 0);
+  }
+}
+
+/**
+ * Inicializa un terreno escénico 5×5 en el arranque para el panorama 3D del menú.
+ */
+function initMenuPanorama() {
+  setNoiseSeed(0.4242);
+  resetChunks();
+  generateInitialChunks(8, 8, 25);
+  const surfaceY = Math.max(getSurfaceHeightAt(8, 8), 2);
+  PANO_CENTER.set(8, surfaceY + 6, 8);
+  environment.setTime('noon');
+}
+
+initMenuPanorama();
+
+/**
+ * Construye el payload compacto v2 para IndexedDB / exportación.
+ */
+function buildWorldSaveData() {
+  return {
+    ...serializeWorldV2(),
+    gamemode : player.gamemode,
+    playerPos: {
+      x: player.position.x,
+      y: player.position.y,
+      z: player.position.z,
+    },
+    dayT     : environment.dayT,
+    inventory: getInventorySnapshot(),
+  };
+}
+
+/**
+ * Spawn seguro: busca el bloque sólido más alto en (sx, sz) y coloca
+ * al jugador en (sx, y + 1.5, sz).
+ */
+function spawnPlayerSafe() {
+  const sx = Math.round(player.position.x);
+  const sz = Math.round(player.position.z);
+  let y = 64;
+  while (y >= -64) {
+    if (hasBlock(sx, y, sz) && isSolidBlock(getBlockType(sx, y, sz))) break;
+    y--;
+  }
+  if (y < -64) {
+    y = Math.max(getSurfaceHeightAt(sx, sz), 2);
+  }
+  player.position.set(sx, y + 1.5, sz);
+  player.velocity.set(0, 0, 0);
+  controls.getObject().position.set(sx, y + 1.5 + CONFIG.EYE_HEIGHT, sz);
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  🚀  LANZAMIENTO Y SALIDA AL MENÚ PRINCIPAL
+// ═══════════════════════════════════════════════════════════════
+
 function launchWorld() {
   isMenuVisible = false;
+  setFirstPersonArmVisible(true);
   document.body.classList.remove('menu-active');
+  document.body.classList.remove('pause-active');
   controls.getObject().rotation.set(0, 0, 0);
   camera.rotation.set(0, 0, 0);
-  resumeAudio();   // desbloquear AudioContext dentro del gesto de usuario
+  resumeAudio();
   controls.lock();
 }
 
-// ── Renderizado de la lista de mundos (IndexedDB) ─────────────────
+async function quitToMainMenu() {
+  if (currentWorldId !== null) {
+    try {
+      const payload = currentWorldIsV1 ? serializeWorld() : buildWorldSaveData();
+      await saveWorld(currentWorldId, currentWorldName, payload);
+      console.info(`[VibeCraft] Mundo "${currentWorldName}" guardado.`);
+    } catch (err) {
+      console.error('[VibeCraft] Error al guardar al salir:', err);
+    }
+  }
+
+  disconnectMultiplayer();
+
+  const mpBtn = document.getElementById('btn-multiplayer');
+  if (mpBtn) {
+    mpBtn.textContent = 'Multiplayer';
+    mpBtn.disabled    = false;
+  }
+
+  clearParticles(scene);
+  clearMobs();
+  resetInputState();
+  setFirstPersonArmVisible(false);
+
+  environment.isServerSynced = false;
+
+  if (controls.isLocked) controls.unlock();
+  hideDeathScreen();
+
+  const pauseOverlay = document.getElementById('overlay');
+  if (pauseOverlay) pauseOverlay.style.display = 'none';
+  if (elUnderwaterOverlay) elUnderwaterOverlay.classList.remove('active');
+
+  document.body.classList.remove('pause-active');
+  document.body.classList.remove('wm-active');
+  if (elWorldMgr) elWorldMgr.style.display = 'none';
+  if (elBtnCol)   elBtnCol.style.display   = 'flex';
+  document.body.classList.add('menu-active');
+
+  currentWorldId   = null;
+  currentWorldName = '';
+  currentWorldIsV1 = false;
+  isMenuVisible    = true;
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  🌍  GESTOR DE MUNDOS (SINGLEPLAYER)
+// ═══════════════════════════════════════════════════════════════
+
 async function renderWorldsList() {
   elWorldsList.innerHTML = '<p style="color:#888;font-size:.6rem;padding:12px;font-family:\'Courier New\',monospace;">Cargando mundos…</p>';
   const worlds = await getAllWorlds();
@@ -204,112 +450,145 @@ async function renderWorldsList() {
     return;
   }
 
-  const fmt = iso => {
-    const d = new Date(iso);
-    const dd   = String(d.getDate()).padStart(2,'0');
-    const mm   = String(d.getMonth()+1).padStart(2,'0');
+  const fmt = (iso) => {
+    const d    = new Date(iso);
+    const dd   = String(d.getDate()).padStart(2, '0');
+    const mm   = String(d.getMonth() + 1).padStart(2, '0');
     const yyyy = d.getFullYear();
-    const hh   = String(d.getHours()).padStart(2,'0');
-    const min  = String(d.getMinutes()).padStart(2,'0');
+    const hh   = String(d.getHours()).padStart(2, '0');
+    const min  = String(d.getMinutes()).padStart(2, '0');
     return `${dd}/${mm}/${yyyy} ${hh}:${min}`;
   };
 
-  elWorldsList.innerHTML = worlds.map(w => `
-    <div class="world-item" data-id="${w.id}">
-      <div class="world-item__info">
-        <span class="world-item__name">${w.name}</span>
-        <span class="world-item__meta">${fmt(w.lastPlayed)} &nbsp;·&nbsp; ${w.blocks.length} bloques</span>
+  elWorldsList.innerHTML = worlds.map((w) => {
+    const safeName = escapeHtml(w.name);
+    const gmLabel  = w.gamemode === 'survival' ? 'Survival' : 'Creative';
+    const metaCount = w.version === 2
+      ? `${Array.isArray(w.deltas) ? w.deltas.length : 0} cambios`
+      : `${w.blocks.length} bloques`;
+    return `
+      <div class="world-item" data-id="${w.id}">
+        <div class="world-item__info">
+          <span class="world-item__name">${safeName}</span>
+          <span class="world-item__meta">${fmt(w.lastPlayed)} &nbsp;·&nbsp; ${gmLabel} &nbsp;·&nbsp; ${metaCount}</span>
+        </div>
+        <div class="world-item__actions">
+          <button class="mc-btn mc-btn--sm btn-play"   data-id="${w.id}" data-name="${safeName}">Jugar</button>
+          <button class="mc-btn mc-btn--sm btn-export" data-id="${w.id}" data-name="${safeName}">Exportar</button>
+          <button class="mc-btn mc-btn--sm mc-btn--danger btn-delete" data-id="${w.id}">Borrar</button>
+        </div>
       </div>
-      <div class="world-item__actions">
-        <button class="mc-btn mc-btn--sm btn-play"    data-id="${w.id}" data-name="${w.name}">Jugar</button>
-        <button class="mc-btn mc-btn--sm btn-export"  data-id="${w.id}" data-name="${w.name}">Exportar</button>
-        <button class="mc-btn mc-btn--sm mc-btn--danger btn-delete" data-id="${w.id}">Borrar</button>
-      </div>
-    </div>
-  `).join('');
+    `;
+  }).join('');
+}
 
-  elWorldsList.addEventListener('click', async (e) => {
-    const playBtn   = e.target.closest('.btn-play');
-    const exportBtn = e.target.closest('.btn-export');
-    const deleteBtn = e.target.closest('.btn-delete');
+// ── Listener delegado ÚNICO en elWorldsList (sin duplicados) ────
+elWorldsList.addEventListener('click', async (e) => {
+  const playBtn   = e.target.closest('.btn-play');
+  const exportBtn = e.target.closest('.btn-export');
+  const deleteBtn = e.target.closest('.btn-delete');
 
-    if (playBtn) {
-      const id = Number(playBtn.dataset.id);
+  if (playBtn) {
+    const id = Number(playBtn.dataset.id);
+    try {
+      const data = await loadWorld(id);
+      if (!data) return;
+
       currentWorldId   = id;
-      currentWorldName = playBtn.dataset.name;
-      try {
-        const data = await loadWorld(id);
-        deserializeWorld(data.blocks ?? []);
+      currentWorldName = data.name;
+
+      clearParticles(scene);
+      clearMobs();
+
+      const isV2 = data.version === 2 ||
+        (typeof data.seed === 'number' && Number.isFinite(data.seed)) ||
+        Array.isArray(data.deltas);
+      currentWorldIsV1 = !isV2;
+
+      if (isV2) {
+        deserializeWorldV2(data);
+      } else {
+        deserializeWorldV2(data.blocks ?? []);
+      }
+
+      const gm = data.gamemode === 'survival' ? 'survival' : 'creative';
+      setGamemode(gm);
+      setGamemodeUI(gm);
+
+      if (data.inventory) {
+        loadInventorySnapshot(data.inventory);
+      }
+
+      if (typeof data.dayT === 'number' && Number.isFinite(data.dayT)) {
+        environment.setDayT(data.dayT);
+      }
+
+      const pos = data.playerPos;
+      if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y) && Number.isFinite(pos.z)) {
+        player.position.set(pos.x, pos.y, pos.z);
+        player.velocity.set(0, 0, 0);
+        generateInitialChunks(pos.x, pos.z, 9);
+        if (pos.y < -62) {
+          spawnPlayerSafe();
+        } else {
+          controls.getObject().position.set(pos.x, pos.y + CONFIG.EYE_HEIGHT, pos.z);
+        }
+      } else {
+        player.position.set(
+          CONFIG.CHUNK_SIZE / 2 + 0.5,
+          64,
+          CONFIG.CHUNK_SIZE / 2 + 0.5,
+        );
+        player.velocity.set(0, 0, 0);
+        generateInitialChunks(player.position.x, player.position.z, 9);
         spawnPlayerSafe();
-        await saveWorld(id, currentWorldName, data.blocks ?? []);
-      } catch (err) {
-        console.error('[VibeCraft] Error al cargar mundo:', err);
-        return;
       }
-      launchWorld();
+
+      player.isDead = false;
+
+      const savePayload = currentWorldIsV1 ? (data.blocks ?? []) : buildWorldSaveData();
+      await saveWorld(id, currentWorldName, savePayload);
+    } catch (err) {
+      console.error('[VibeCraft] Error al cargar mundo:', err);
+      return;
     }
+    launchWorld();
+  }
 
-    // ── Exportar → descarga [nombre].vibecraft ───────────────────
-    //  FLUJO:
-    //   1. loadWorld() lee el objeto completo (id, name, blocks, lastPlayed)
-    //   2. JSON.stringify → texto plano legible
-    //   3. Blob (application/json) + createObjectURL → URL temporal en memoria
-    //   4. <a download> invisible → el navegador inicia la descarga del archivo
-    //   5. revokeObjectURL() → libera la memoria del Blob inmediatamente
-    //      (el navegador ya ha encolado la descarga antes de la revocación)
-    if (exportBtn) {
-      const id   = Number(exportBtn.dataset.id);
-      const name = exportBtn.dataset.name;
-      try {
-        const data = await loadWorld(id);
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-        const url  = URL.createObjectURL(blob);
-        const a    = document.createElement('a');
-        a.href     = url;
-        a.download = `${name}.vibecraft`;
-        a.click();
-        URL.revokeObjectURL(url);
-      } catch (err) {
-        console.error('[VibeCraft] Error al exportar mundo:', err);
-      }
+  if (exportBtn) {
+    const id = Number(exportBtn.dataset.id);
+    try {
+      const data = await loadWorld(id);
+      if (!data) return;
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement('a');
+      a.href     = url;
+      a.download = `${data.name}.vibecraft`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('[VibeCraft] Error al exportar mundo:', err);
     }
+  }
 
-    if (deleteBtn) {
-      const id = Number(deleteBtn.dataset.id);
-      const item = deleteBtn.closest('.world-item');
-      item.style.opacity       = '0.4';
-      item.style.pointerEvents = 'none';
-      try {
-        await deleteWorld(id);
-        await renderWorldsList();
-      } catch (err) {
-        console.error('[VibeCraft] Error al borrar mundo:', err);
-        item.style.opacity       = '';
-        item.style.pointerEvents = '';
-      }
+  if (deleteBtn) {
+    const id   = Number(deleteBtn.dataset.id);
+    const item = deleteBtn.closest('.world-item');
+    item.style.opacity       = '0.4';
+    item.style.pointerEvents = 'none';
+    try {
+      await deleteWorld(id);
+      await renderWorldsList();
+    } catch (err) {
+      console.error('[VibeCraft] Error al borrar mundo:', err);
+      item.style.opacity       = '';
+      item.style.pointerEvents = '';
     }
-  });
-}
+  }
+});
 
-
-// ── Spawn seguro: coloca al jugador sobre el terreno ─────────────
-//  Busca desde y=32 hacia abajo el primer bloque sólido en el centro
-//  del mundo, y coloca al jugador 2 unidades por encima para que
-//  caiga suavemente sobre la superficie en lugar de aparecer bajo tierra.
-function spawnPlayerSafe() {
-  // Busca terreno en las coordenadas XZ actuales del jugador.
-  // Para mundos nuevos: player.position ya apunta al centro del
-  // chunk de spawn antes de llamar a esta función.
-  const sx = Math.floor(player.position.x);
-  const sz = Math.floor(player.position.z);
-  let y = 64;
-  while (y >= -64 && !hasBlock(sx, y, sz)) y--;
-  if (y < -64) y = -64;
-  player.position.set(sx + 0.5, y + 2.0, sz + 0.5);
-  player.velocity.set(0, 0, 0);
-}
-
-// ── btn-singleplayer ──────────────────────────────────────────────
+// ── btn-singleplayer ────────────────────────────────────────────
 document.getElementById('btn-singleplayer').addEventListener('click', () => {
   elBtnCol.style.display   = 'none';
   elWorldMgr.style.display = 'flex';
@@ -317,28 +596,17 @@ document.getElementById('btn-singleplayer').addEventListener('click', () => {
   renderWorldsList();
 });
 
-// ── btn-world-back ────────────────────────────────────────────────
+// ── btn-world-back ──────────────────────────────────────────────
 document.getElementById('btn-world-back').addEventListener('click', () => {
   elWorldMgr.style.display = 'none';
   elBtnCol.style.display   = 'flex';
   document.body.classList.remove('wm-active');
 });
 
-// ── btn-world-import: importar archivo .vibecraft desde disco ─────
-//  El botón está deshabilitado en el HTML; lo habilitamos aquí en JS
-//  para mantener index.html libre de lógica de estado.
-//
-//  FLUJO:
-//   1. Creamos un <input type="file"> invisible y lo activamos con .click().
-//      El navegador acepta esto como gesto de usuario (event listener de botón).
-//   2. FileReader.readAsText() lee el contenido del archivo seleccionado.
-//   3. JSON.parse() reconstruye el objeto; validamos campos mínimos.
-//   4. Nuevo id con Date.now() → evita colisiones aunque el archivo tenga
-//      el mismo id que un mundo existente en esta instalación.
-//   5. saveWorld() persiste en IndexedDB y renderWorldsList() refresca la UI.
+// ── btn-world-import (v1 y v2) ──────────────────────────────────
 (function () {
   const btn = document.getElementById('btn-world-import');
-  btn.disabled  = false;
+  btn.disabled = false;
   btn.classList.remove('mc-btn--disabled');
 
   btn.addEventListener('click', () => {
@@ -354,23 +622,23 @@ document.getElementById('btn-world-back').addEventListener('click', () => {
       reader.onload = async (ev) => {
         try {
           const data = JSON.parse(ev.target.result);
+          const isV2 = data.version === 2 ||
+            (typeof data.seed === 'number' && Number.isFinite(data.seed)) ||
+            Array.isArray(data.deltas);
 
-          // Validación mínima: necesitamos nombre y array de bloques
-          if (typeof data.name !== 'string' || !Array.isArray(data.blocks)) {
-            alert('Archivo .vibecraft inválido: faltan los campos "name" o "blocks".');
+          if (typeof data.name !== 'string' || (!isV2 && !Array.isArray(data.blocks))) {
+            alert('Archivo .vibecraft inválido: faltan los campos esperados.');
             return;
           }
 
-          const newId = Date.now();   // id fresco → nunca pisa un mundo local
-          await saveWorld(newId, data.name, data.blocks);
-          console.info(`[VibeCraft] Mundo "${data.name}" importado (${data.blocks.length} bloques).`);
+          const newId = Date.now();
+          await saveWorld(newId, data.name, isV2 ? data : data.blocks);
+          console.info(`[VibeCraft] Mundo "${data.name}" importado.`);
 
-          // Mostrar el gestor con la lista actualizada
           elBtnCol.style.display   = 'none';
           elWorldMgr.style.display = 'flex';
           document.body.classList.add('wm-active');
           await renderWorldsList();
-
         } catch (err) {
           console.error('[VibeCraft] Error al importar .vibecraft:', err);
           alert('No se pudo leer el archivo. Asegúrate de que es un .vibecraft válido.');
@@ -380,93 +648,33 @@ document.getElementById('btn-world-back').addEventListener('click', () => {
       reader.readAsText(file);
     });
 
-    input.click();   // abre el selector de archivos del SO
+    input.click();
   });
 })();
 
-// ── btn-world-new ─────────────────────────────────────────────────
-document.getElementById('btn-world-new').addEventListener('click', async () => {
-  const raw  = prompt('Introduce el nombre para tu nuevo mundo:');
-  const name = raw ? raw.trim() : '';
-  if (!name) return;
+// ── btn-world-new (usa openCreateWorldModal de ui.js) ───────────
+document.getElementById('btn-world-new').addEventListener('click', () => {
+  openCreateWorldModal(async ({ name, gamemode, seed }) => {
+    const cleanName = (name || '').trim() || 'Nuevo Mundo';
+    const gm        = gamemode === 'survival' ? 'survival' : 'creative';
+    const id        = Date.now();
 
-  const id = Date.now();
-  currentWorldId   = id;
-  currentWorldName = name;
+    currentWorldId   = id;
+    currentWorldName = cleanName;
+    currentWorldIsV1 = false;
 
-  // Posicionar al jugador en el centro del chunk de spawn (0,0)
-  // ANTES de generar terreno, para que updateChunks sepa qué chunks cargar
-  // y spawnPlayerSafe pueda buscar suelo en esas coordenadas.
-  player.position.set(
-    CONFIG.CHUNK_SIZE / 2 + 0.5,
-    64,
-    CONFIG.CHUNK_SIZE / 2 + 0.5,
-  );
-  player.velocity.set(0, 0, 0);
+    clearParticles(scene);
+    clearMobs();
 
-  deserializeWorld([]);
-  setNoiseSeed(Math.random());
-  resetChunks();
-  updateChunks(player.position.x, player.position.z, player.position.y);
-  spawnPlayerSafe();
+    deserializeWorld([]);
+    const actualSeed = (typeof seed === 'number' && Number.isFinite(seed))
+      ? seed
+      : Math.random();
+    setNoiseSeed(actualSeed);
+    resetChunks();
 
-  try {
-    await saveWorld(id, name, serializeWorld());
-  } catch (err) {
-    console.error('[VibeCraft] Error al guardar mundo nuevo:', err);
-  }
-  launchWorld();
-});
-
-// ── btn-quit ──────────────────────────────────────────────────────
-document.getElementById('btn-quit').addEventListener('click', async () => {
-  if (currentWorldId !== null) {
-    try {
-      await saveWorld(currentWorldId, currentWorldName, serializeWorld());
-      console.info(`[VibeCraft] Mundo "${currentWorldName}" guardado.`);
-    } catch (err) {
-      console.error('[VibeCraft] Error al guardar en btn-quit:', err);
-    }
-  }
-  // Desactivar la sincronización de tiempo con el servidor al volver al menú.
-  // En singleplayer el reloj debe volver a avanzar localmente en update().
-  environment.isServerSynced = false;
-  document.getElementById('overlay').style.display = 'none';
-  document.body.classList.add('menu-active');
-  isMenuVisible = true;
-});
-
-// ═══════════════════════════════════════════════════════════════
-//  🌐  FLUJO MULTIJUGADOR
-//  ─────────────────────────────────────────────────────────────
-//  startMultiplayer() ESPERA a que initMultiplayer() resuelva su
-//  Promise (= servidor envió SERVER_SEED) antes de generar chunks.
-//  Esto elimina la condición de carrera donde el terreno se generaba
-//  con Math.random() local en lugar de la semilla compartida.
-// ═══════════════════════════════════════════════════════════════
-
-async function startMultiplayer() {
-  // Mostrar feedback mientras se conecta
-  const btn = document.getElementById('btn-multiplayer');
-  const originalText = btn.textContent;
-  btn.textContent  = 'Conectando…';
-  btn.disabled     = true;
-
-  try {
-    // AWAIT: bloquea hasta recibir SERVER_SEED — sin carrera posible.
-    // Pasamos `environment` para que multiplayer.js pueda inyectar dayT
-    // desde worldInit (sincronización inicial del reloj día/noche).
-    await initMultiplayer(scene, environment);
-
-    // El servidor ha enviado su dayT canónico vía worldInit (ya aplicado
-    // por setDayT() dentro de multiplayer.js). Activamos isServerSynced
-    // para que update() deje de avanzar _dayT localmente — el reloj lo
-    // controla ahora el servidor (y las correcciones periódicas timeUpdate).
-    environment.isServerSynced = true;
-
-    // Semilla ya inyectada en world.js; ahora es seguro generar terreno
-    currentWorldId   = null;   // multijugador no usa IndexedDB local
-    currentWorldName = 'Multiplayer';
+    setGamemode(gm);
+    setGamemodeUI(gm);
 
     player.position.set(
       CONFIG.CHUNK_SIZE / 2 + 0.5,
@@ -475,12 +683,66 @@ async function startMultiplayer() {
     );
     player.velocity.set(0, 0, 0);
 
-    deserializeWorld([]);
-    resetChunks();   // usa la semilla ya establecida por setNoiseSeed()
-    updateChunks(player.position.x, player.position.z, player.position.y);
+    generateInitialChunks(player.position.x, player.position.z, 9);
     spawnPlayerSafe();
-    launchWorld();
+    respawnPlayer(player.position.x, player.position.y, player.position.z);
+    environment.setTime('noon');
 
+    try {
+      await saveWorld(id, cleanName, buildWorldSaveData());
+    } catch (err) {
+      console.error('[VibeCraft] Error al guardar mundo nuevo:', err);
+    }
+    launchWorld();
+  });
+});
+
+// ── btn-quit ────────────────────────────────────────────────────
+document.getElementById('btn-quit').addEventListener('click', () => {
+  quitToMainMenu();
+});
+
+// ═══════════════════════════════════════════════════════════════
+//  🌐  FLUJO MULTIJUGADOR
+// ═══════════════════════════════════════════════════════════════
+
+async function startMultiplayer() {
+  const btn = document.getElementById('btn-multiplayer');
+  const originalText = btn.textContent;
+  btn.textContent = 'Conectando…';
+  btn.disabled    = true;
+
+  try {
+    const { seed, dayT, worldDelta } = await initMultiplayer(scene, environment);
+
+    environment.isServerSynced = true;
+    if (typeof dayT === 'number' && Number.isFinite(dayT)) {
+      environment.setDayT(dayT);
+    }
+
+    currentWorldId   = null;
+    currentWorldName = 'Multiplayer';
+    currentWorldIsV1 = false;
+
+    clearParticles(scene);
+    clearMobs();
+
+    deserializeWorld([]);
+    resetChunks();
+    setNoiseSeed(seed);
+    if (worldDelta) applyWorldDeltas(worldDelta);
+
+    player.position.set(
+      CONFIG.CHUNK_SIZE / 2 + 0.5,
+      64,
+      CONFIG.CHUNK_SIZE / 2 + 0.5,
+    );
+    player.velocity.set(0, 0, 0);
+
+    generateInitialChunks(player.position.x, player.position.z, 9);
+    spawnPlayerSafe();
+    respawnPlayer(player.position.x, player.position.y, player.position.z);
+    launchWorld();
   } catch (err) {
     console.error('[VibeCraft] Error de conexión multijugador:', err);
     alert('No se pudo conectar al servidor.\nAsegúrate de que server.js está corriendo en localhost:3000.');
@@ -493,56 +755,27 @@ document.getElementById('btn-multiplayer').addEventListener('click', () => {
   startMultiplayer();
 });
 
-//  IMPORTANTE: llamar DESPUÉS de initWorld() para que scene.background
-//  y scene.fog ya estén configurados (Environment los sobreescribirá
-//  frame a frame, pero necesita que existan).
-const environment = new Environment(scene, ambientLight, sunLight);
-
-// ── [NUEVO] ── Dev Tools: botones de control de tiempo ──────────
-//  Los botones están en el DOM (#dev-tools) y son accesibles incluso
-//  sin Pointer Lock. Delegamos en un único listener en el contenedor
-//  padre (event delegation) para evitar 4 addEventListener separados.
-//
-//  Flujo: click en .dev-btn → lee data-phase → llama setTime() en
-//  environment → marca el botón activo visualmente.
+// ═══════════════════════════════════════════════════════════════
+//  ⚙️  DEV TOOLS: CONTROL DE TIEMPO (botones + atajos U/I/O/P)
+// ═══════════════════════════════════════════════════════════════
 {
   const devPanel   = document.getElementById('dev-tools');
-  const devButtons = devPanel.querySelectorAll('.dev-btn');
+  const devButtons = devPanel ? devPanel.querySelectorAll('.dev-btn') : [];
 
   function setActiveBtn(phase) {
-    devButtons.forEach(b => b.classList.toggle('active', b.dataset.phase === phase));
+    devButtons.forEach((b) => b.classList.toggle('active', b.dataset.phase === phase));
   }
 
-  // ── CLICK con stopPropagation ─────────────────────────────────
-  //  Sin stopPropagation, el clic burbujea hasta document → llega al
-  //  listener del #overlay → controls.lock() intenta reactivar el
-  //  Pointer Lock justo cuando el usuario quería pulsar un botón.
-  //  stopPropagation corta la cadena en el panel y el overlay nunca
-  //  lo ve.
-  devPanel.addEventListener('click', (e) => {
-    e.stopPropagation();                         // ← NUEVO: evita reactivar PointerLock
+  devPanel?.addEventListener('click', (e) => {
+    e.stopPropagation();
     const btn = e.target.closest('.dev-btn');
     if (!btn) return;
     const phase = btn.dataset.phase;
     environment.setTime(phase);
-    // En multijugador, propagar el cambio de hora al servidor para que
-    // todos los demás clientes se sincronicen al nuevo tiempo inmediatamente.
     if (environment.isServerSynced) sendAdminTimeUpdate(environment.dayT);
     setActiveBtn(phase);
   });
 
-  // ── ATAJOS DE TECLADO: U / I / O / P ─────────────────────────
-  //  Permiten cambiar la hora sin ratón, útil mientras el Pointer Lock
-  //  está activo (cursor oculto) o en pausa.
-  //
-  //  Mapa de teclas elegido para no solapar con WASD ni Espacio:
-  //    U → Dawn     (alba)
-  //    I → Noon     (mediodía)   ← "I" de Illuminated / noon
-  //    O → Dusk     (atardecer)
-  //    P → Midnight (noche)      ← "P" de oscuridaD → noche
-  //
-  //  e.code (posición física) en lugar de e.key (carácter) para
-  //  funcionar independientemente del idioma del teclado del usuario.
   const KEY_PHASE_MAP = {
     KeyU: 'dawn',
     KeyI: 'noon',
@@ -555,16 +788,13 @@ const environment = new Environment(scene, ambientLight, sunLight);
     if (document.activeElement && document.activeElement.tagName === 'INPUT') return;
     const phase = KEY_PHASE_MAP[e.code];
     if (!phase) return;
-    e.preventDefault();                          // evita scroll u otros defaults
+    e.preventDefault();
     environment.setTime(phase);
-    // En multijugador, propagar el cambio de hora al servidor para que
-    // todos los demás clientes se sincronicen al nuevo tiempo inmediatamente.
     if (environment.isServerSynced) sendAdminTimeUpdate(environment.dayT);
     setActiveBtn(phase);
   });
 
-  // Marcar "alba" como activa al arrancar (dayT inicial = 0.0 = dawn)
-  setActiveBtn('dawn');
+  setActiveBtn('noon');
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -583,24 +813,20 @@ window.addEventListener('resize', () => {
 
 const clock = new THREE.Clock();
 let waterTimer = 0;
+let smoothFps  = 60;
 
 function animate() {
   requestAnimationFrame(animate);
 
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta();
+  const dt    = Math.min(rawDt, 0.05);
+
+  if (rawDt > 0.0001 && rawDt < 0.5) {
+    smoothFps = smoothFps * 0.9 + (1 / rawDt) * 0.1;
+  }
 
   if (isMenuVisible) {
-    // ── MODO MENÚ: panorama cinematográfico ──────────────────────
-    //
-    //  La cámara orbita alrededor de PANO_CENTER sin activar la física.
-    //  Manipulamos el "yaw object" de PointerLockControls directamente
-    //  (controls no están bloqueados, por lo que no interfieren):
-    //
-    //    controls.getObject()   → yaw   (rotación Y = izquierda/derecha)
-    //    camera                 → pitch (rotación X = arriba/abajo)
-    //
-    //  Math.atan2(dx, dz) devuelve el ángulo que apunta hacia el centro
-    //  en la convención de Three.js (Y-up, eje Z hacia la cámara).
+    // ── MODO MENÚ: panorama 3D sobre terreno real ────────────────
     panoramaAngle += PANO_SPEED * dt;
 
     const px = PANO_CENTER.x + Math.cos(panoramaAngle) * PANO_RADIUS;
@@ -609,45 +835,46 @@ function animate() {
     const yawObj = controls.getObject();
     yawObj.position.set(px, PANO_CENTER.y, pz);
     yawObj.rotation.y = Math.atan2(PANO_CENTER.x - px, PANO_CENTER.z - pz);
-    yawObj.rotation.z = 0;   // ← forzar: sin roll en el yaw object
+    yawObj.rotation.z = 0;
     camera.rotation.x = PANO_PITCH;
-    camera.rotation.z = 0;   // ← forzar: sin roll en la cámara hija
-
+    camera.rotation.z = 0;
   } else {
-    // ── MODO JUEGO: pipeline completo ───────────────────────────
-    //  La física y el raycaster SOLO avanzan cuando el PointerLock
-    //  está activo (cursor capturado = jugador en control).
-    //  Si el menú de pausa está visible, controls.isLocked === false
-    //  y el jugador no puede moverse ni interactuar, pero el HUD y
-    //  el ciclo día/noche (environment.update, fuera de este bloque)
-    //  siguen corriendo con normalidad.
-    if (controls.isLocked) {
+    // ── MODO JUEGO: pipeline completo ────────────────────────────
+    if (controls.isLocked && !player.isDead) {
       updatePhysics(dt, camera, controls);
       updateChunks(player.position.x, player.position.z, player.position.y);
       updateRaycaster(camera, controls);
-      sendUpdate(player.position, camera);  // multiplayer: enviar estado local
+      updateInteraction(dt);
+      sendUpdate(player.position, camera);
     }
 
-    updateOtherPlayers();  // multiplayer: interpolar posiciones remotas
-    updateHUD(player, blockMap, getTargetBlock());
-    checkLeafDecay();
-
-    // ── v0.3.2: tick de partículas ───────────────────────────────
-    //  Se llama FUERA de controls.isLocked: las partículas en vuelo
-    //  siguen simulándose aunque el jugador abra el menú de pausa
-    //  (cursor desbloqueado). La gravedad y el lifespan continúan.
+    updateOtherPlayers(dt);
+    updateMobs(dt, player.position, environment.dayT, (dmg) => damagePlayer(dmg, 'zombie'));
     updateParticles(dt, scene);
+    checkLeafDecay();
 
     waterTimer += dt;
     if (waterTimer >= 0.2) {
       waterTimer -= 0.2;
       updateFluids();
     }
+
+    updateHealthHungerUI(player);
+
+    if (elUnderwaterOverlay) {
+      elUnderwaterOverlay.classList.toggle('active', Boolean(player.isUnderwater));
+    }
+
+    updateHUD(player, blockMap, getTargetBlock(), {
+      fps     : Math.round(smoothFps),
+      biome   : getBiomeAt(Math.round(player.position.x), Math.round(player.position.z)),
+      dayT    : environment.dayT,
+      camera,
+      mobCount: getMobCount(),
+    });
   }
 
-  // Environment se actualiza siempre (día/noche visible en el menú también)
-  environment.update(dt, camera);
-
+  environment.update(dt, camera, !isMenuVisible && player.isUnderwater);
   renderer.render(scene, camera);
 }
 

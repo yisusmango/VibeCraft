@@ -70,9 +70,14 @@
 //    y emite timeUpdate inmediato a todos para sincronización instantánea.
 // ═══════════════════════════════════════════════════════════════
 
-import express    from 'express';
+import express from 'express';
 import { createServer } from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { Server as SocketIO } from 'socket.io';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname  = path.dirname(__filename);
 
 const app    = express();
 const http   = createServer(app);
@@ -85,26 +90,39 @@ const io     = new SocketIO(http, {
   },
   // Margen amplio para cargas iniciales pesadas en cliente (chunks profundos).
   pingTimeout: 60000,
-  pingInterval: 60000,
+  pingInterval: 25000,
 });
 
 const PORT = process.env.PORT ?? 3000;
 
-// ── Servir los archivos estáticos del cliente ────────────────────
-//  Express sirve la raíz del proyecto (donde está index.html).
-//  Esto elimina la necesidad de un servidor separado (python -m http.server).
-app.use(express.static('.'));
+// ── Servir solo los archivos estáticos permitidos del cliente ────
+//  Evita exponer server.js, package.json, package-lock.json o node_modules/.
+app.get('/', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'index.html'));
+});
+app.get('/index.html', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'index.html'));
+});
+app.get('/styles.css', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'styles.css'));
+});
+app.get('/clouds.png', (_req, res) => {
+  res.sendFile(path.join(__dirname, 'clouds.png'));
+});
+app.use('/src', express.static(path.join(__dirname, 'src'), { dotfiles: 'ignore' }));
+app.use('/assets', express.static(path.join(__dirname, 'assets'), { dotfiles: 'ignore' }));
 
 // ── Estado en memoria: mapa de jugadores conectados ──────────────
-//  playerState: Map<socketId, { id, pos, rot, skin, username, lastSeen }>
+//  playerState: Map<socketId, { id, pos, rot, heldItem, skin, username, lastSeen }>
 //  • pos / rot   — para el snapshot inicial de posición.
+//  • heldItem    — tipo de bloque en la mano, o null.
 //  • skin        — Data URL Base64 PNG, o null si el jugador no tiene skin.
 //  • username    — string 1-16 chars [a-zA-Z0-9_], o null hasta recibirlo.
 //  • lastSeen    — timestamp del último playerUpdate recibido.
-const SERVER_SEED  = Math.random();
-const playerState  = new Map();
-const blockHistory = [];
-const MAX_BLOCK_HISTORY = 6000;
+const SERVER_SEED      = Math.random();
+const playerState      = new Map();
+const worldDeltasMap   = new Map();   // Map<"x,y,z", { action, x, y, z, type, normal }>
+const MAX_WORLD_DELTAS = 20000;
 
 function _toCompactBlockDelta(entry) {
   return [
@@ -191,6 +209,7 @@ io.on('connection', (socket) => {
     id:       socket.id,
     pos:      { x: 0, y: 0, z: 0 },
     rot:      { x: 0, y: 0 },
+    heldItem: null,
     skin:     null,
     username: null,
     lastSeen: Date.now(),
@@ -210,27 +229,58 @@ io.on('connection', (socket) => {
     seed:    SERVER_SEED,
     dayT:    globalDayT,
     players: Array.from(playerState.values()),
-    // Snapshot compacto de cambios recientes del mundo (delta-only, sin aire).
-    worldDelta: blockHistory.map(_toCompactBlockDelta),
+    // Snapshot compacto y deduplicado de cambios recientes del mundo (delta-only, sin aire).
+    worldDelta: Array.from(worldDeltasMap.values(), _toCompactBlockDelta),
   });
 
   // ── playerUpdate ───────────────────────────────────────────────
-  //  Payload: { id, pos: {x,y,z}, rot: {x,y} }
-  //  Actualiza pos/rot preservando la skin que ya estuviera guardada.
+  //  Payload: { pos: {x,y,z}, rot: {x,y}, heldItem?: string|null }
+  //  Siempre impone id = socket.id y valida números finitos; nunca hace
+  //  spread de campos arbitrarios del cliente sobre playerState.
   socket.on('playerUpdate', (data) => {
+    if (!data || typeof data !== 'object') return;
+    const { pos, rot } = data;
     if (
-      typeof data?.id  !== 'string'   ||
-      typeof data?.pos !== 'object'   ||
-      typeof data?.rot !== 'object'
+      !pos || typeof pos !== 'object' ||
+      !rot || typeof rot !== 'object' ||
+      typeof pos.x !== 'number' || !Number.isFinite(pos.x) ||
+      typeof pos.y !== 'number' || !Number.isFinite(pos.y) ||
+      typeof pos.z !== 'number' || !Number.isFinite(pos.z) ||
+      typeof rot.x !== 'number' || !Number.isFinite(rot.x) ||
+      typeof rot.y !== 'number' || !Number.isFinite(rot.y)
     ) return;
 
+    const cleanPos = { x: pos.x, y: pos.y, z: pos.z };
+    const cleanRot = { x: rot.x, y: rot.y };
+    const cleanHeldItem = typeof data.heldItem === 'string' && data.heldItem.length <= 64
+      ? data.heldItem
+      : null;
+
     const existing = playerState.get(socket.id);
-    playerState.set(socket.id, {
-      ...existing,           // preserva skin y otros campos
-      ...data,               // actualiza id, pos, rot
-      lastSeen: Date.now(),
+    if (existing) {
+      existing.id       = socket.id;
+      existing.pos      = cleanPos;
+      existing.rot      = cleanRot;
+      existing.heldItem = cleanHeldItem;
+      existing.lastSeen = Date.now();
+    } else {
+      playerState.set(socket.id, {
+        id:       socket.id,
+        pos:      cleanPos,
+        rot:      cleanRot,
+        heldItem: cleanHeldItem,
+        skin:     null,
+        username: null,
+        lastSeen: Date.now(),
+      });
+    }
+
+    socket.broadcast.emit('playerUpdate', {
+      id:       socket.id,
+      pos:      cleanPos,
+      rot:      cleanRot,
+      heldItem: cleanHeldItem,
     });
-    socket.broadcast.emit('playerUpdate', data);
   });
 
   // ── updateProfile ──────────────────────────────────────────────
@@ -241,7 +291,10 @@ io.on('connection', (socket) => {
   //    • skin debe empezar con el prefijo PNG y no superar 2 MB (si presente)
   //    • username debe ser string de 1-16 chars (si presente)
   //  Si algún campo no pasa la validación se ignora el mensaje completo.
-  socket.on('updateProfile', ({ skin, username } = {}) => {
+  socket.on('updateProfile', (payload) => {
+    if (!payload || typeof payload !== 'object') return;
+    const { skin, username } = payload;
+
     // Validar skin si viene
     if (skin !== null && skin !== undefined) {
       if (
@@ -281,45 +334,67 @@ io.on('connection', (socket) => {
       (skin     ? ` — skin: ${(skin.length / 1024).toFixed(1)} KB` : ''),
     );
 
-    // Notificar a todos los demás para que actualicen modelo y name tag
+    // Notificar a todos los demás con el perfil fusionado para que actualizar
+    // un campo nunca borre el otro.
     socket.broadcast.emit('playerProfileUpdated', {
-      id: socket.id,
-      skin:     skin     ?? null,
-      username: username ?? null,
+      id:       socket.id,
+      skin:     existing ? existing.skin     : (skin ?? null),
+      username: existing ? existing.username : (username ?? null),
     });
   });
 
   // ── blockUpdate ────────────────────────────────────────────────
   //  Payload: { action:'add'|'remove', x,y,z, type, normal }
-  //  Retransmite el delta a todos los demás sin procesarlo.
+  //  Deduplica por coordenada "x,y,z" en worldDeltasMap y retransmite el delta.
   socket.on('blockUpdate', (data) => {
     if (
-      (data?.action !== 'add' && data?.action !== 'remove') ||
-      typeof data?.x !== 'number' ||
-      typeof data?.y !== 'number' ||
-      typeof data?.z !== 'number'
+      !data || typeof data !== 'object' ||
+      (data.action !== 'add' && data.action !== 'remove') ||
+      typeof data.x !== 'number' || !Number.isFinite(data.x) ||
+      typeof data.y !== 'number' || !Number.isFinite(data.y) ||
+      typeof data.z !== 'number' || !Number.isFinite(data.z)
     ) return;
 
-    // Guardar solo deltas (add/remove), nunca aire completo de columnas.
-    blockHistory.push({
+    const cleanNormal = (
+      data.normal && typeof data.normal === 'object' &&
+      typeof data.normal.x === 'number' && Number.isFinite(data.normal.x) &&
+      typeof data.normal.y === 'number' && Number.isFinite(data.normal.y) &&
+      typeof data.normal.z === 'number' && Number.isFinite(data.normal.z)
+    )
+      ? { x: data.normal.x, y: data.normal.y, z: data.normal.z }
+      : null;
+
+    const cleanType = typeof data.type === 'string' && data.type.length <= 64
+      ? data.type
+      : null;
+
+    const entry = {
       action: data.action,
       x: data.x,
       y: data.y,
       z: data.z,
-      type: data.type ?? null,
-      normal: data.normal ?? null,
-    });
-    if (blockHistory.length > MAX_BLOCK_HISTORY) {
-      blockHistory.splice(0, blockHistory.length - MAX_BLOCK_HISTORY);
+      type: cleanType,
+      normal: cleanNormal,
+    };
+
+    // Deduplicar por coordenada (refresh LRU order al re-insertar).
+    const key = `${entry.x},${entry.y},${entry.z}`;
+    if (worldDeltasMap.has(key)) {
+      worldDeltasMap.delete(key);
+    }
+    worldDeltasMap.set(key, entry);
+    if (worldDeltasMap.size > MAX_WORLD_DELTAS) {
+      const oldestKey = worldDeltasMap.keys().next().value;
+      worldDeltasMap.delete(oldestKey);
     }
 
-    socket.broadcast.emit('blockUpdate', data);
+    socket.broadcast.emit('blockUpdate', entry);
   });
 
   // ── playerAction (punch, etc.) ──────────────────────────────────
   socket.on('playerAction', (data) => {
-    if (typeof data?.action !== 'string') return;
-    socket.broadcast.emit('playerAction', { id: socket.id, ...data });
+    if (!data || typeof data !== 'object' || typeof data.action !== 'string') return;
+    socket.broadcast.emit('playerAction', { id: socket.id, action: data.action });
   });
 
   // ── adminTimeUpdate — cambio de hora iniciado por un cliente ───
