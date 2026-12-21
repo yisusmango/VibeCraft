@@ -1,112 +1,137 @@
 // ═══════════════════════════════════════════════════════════════
-//  src/interaction.js  —  VibeCraft · Fase 2: Raycaster para InstancedMesh
+//  src/interaction.js  —  VibeCraft · Interacción 1:1 Minecraft
 //
-//  CAMBIOS v0.3.2 (partículas):
-//  ─────────────────────────────────────────────────────────────
-//  • Import de MATERIALS desde world.js y spawnParticles desde particles.js
-//  • Variable de módulo _scene para acceder a la escena en destroyBlock
-//  • destroyBlock captura el material antes del remove y llama spawnParticles
-//  • initInteraction guarda la referencia a scene en _scene
-//
-//  CAMBIOS RESPECTO A LA FASE ANTERIOR:
-//  ─────────────────────────────────────────────────────────────
-//  ANTES  │  blockMap almacenaba THREE.Mesh → un hit siempre tenía
-//         │  hit.object.userData.blockPos con las coordenadas.
-//
-//  AHORA  │  Los bloques sólidos viven en InstancedMeshes.
-//         │  Un hit sobre un InstancedMesh tiene hit.instanceId ≠ undefined.
-//         │  Las coordenadas se recuperan con:
-//         │    hit.object.userData.instances[hit.instanceId]  → {x,y,z,type}
-//         │  Las antorchas siguen siendo Mesh individuales y se gestionan
-//         │  exactamente igual que antes.
-//
-//  HIGHLIGHT:
-//    • Bloque sólido (InstancedMesh): position.set(bx, by, bz),
-//      quaternion identity, scale (1.03, 1.03, 1.03)
-//    • Antorcha (Mesh individual): position/quaternion copiados del mesh
-//      real, scale (0.22, 0.62, 0.22) para encajar el palo
-//
-//  FACE NORMAL CON INSTANCEDMESH:
-//    hit.face.normal es en espacio local del InstancedMesh.
-//    Como nuestros InstancedMeshes tienen transformación identidad
-//    (solo posición vía setMatrixAt, sin rotación), el espacio local
-//    coincide con el mundo → no se necesita transformación adicional.
+//  Responsabilidades:
+//    • Raycaster de bloques (chunk meshes + meshes individuales) y mobs
+//    • Highlight wireframe de selección
+//    • Minado progresivo en Supervivencia con overlay de grietas
+//      (CRACK_TEXTURES 0..9) y partículas continuas; instantáneo en Creativo
+//    • Colocación de bloques con normal en espacio mundo (fix antorchas)
+//      y guardia ante slot vacío
+//    • Pick Block (botón central del ratón)
+//    • Interacción con Crafting Table (abrir 3×3) y TNT (explosión)
+//    • Combate cuerpo a cuerpo contra mobs (mobs.js)
 // ═══════════════════════════════════════════════════════════════
 
 import * as THREE from 'three';
-import { CONFIG, HALF_W }                                              from './config.js';
-import { addBlock, removeBlock, hasBlock, getBlockMeshes, getBlockType, MATERIALS } from './world.js';
-import { spawnParticles }                                              from './particles.js';
-import { player, triggerPunch, setMining }                                        from './player.js';
-import { getCurrentBlockType }                                         from './ui.js';
-import { sendBlockUpdate, sendPunchAction }                            from './multiplayer.js';
-import { playBreakSound, playPlaceSound }                              from './audio.js';
+import { CONFIG, HALF_W } from './config.js';
+import * as World from './world.js';
+import {
+  addBlock,
+  removeBlock,
+  hasBlock,
+  getBlockMeshes,
+  getBlockType,
+  MATERIALS,
+} from './world.js';
+import { getBlockDef, isSolidBlock, isBreakableBlock } from './blocks.js';
+import { CRACK_TEXTURES } from './textures.js';
+import { spawnParticles, spawnExplosionParticles } from './particles.js';
+import { player, triggerPunch, setMining, damagePlayer } from './player.js';
+import * as UI from './ui.js';
+import { sendBlockUpdate, sendPunchAction } from './multiplayer.js';
+import * as Audio from './audio.js';
+import { getMobMeshes, hitMob } from './mobs.js';
 
-// ── Referencia a escena (necesaria para spawnParticles) ─────────
-let _scene = null;
+// ── Referencias de módulo ───────────────────────────────────────
+let _scene    = null;
+let _controls = null;
+let _camera   = null;
+
+// ── Callbacks configurables por main.js / ui.js ─────────────────
+const _callbacks = {
+  onOpenCrafting: null,
+  onBlockBroken : null,
+  onBlockPlaced : null,
+  onPickBlock   : null,
+  onHitMob      : null,
+};
+
+export function setInteractionCallbacks(cbs = {}) {
+  if ('onOpenCrafting' in cbs) _callbacks.onOpenCrafting = cbs.onOpenCrafting;
+  if ('onBlockBroken'  in cbs) _callbacks.onBlockBroken  = cbs.onBlockBroken;
+  if ('onBlockPlaced'  in cbs) _callbacks.onBlockPlaced  = cbs.onBlockPlaced;
+  if ('onPickBlock'    in cbs) _callbacks.onPickBlock    = cbs.onPickBlock;
+  if ('onHitMob'       in cbs) _callbacks.onHitMob       = cbs.onHitMob;
+}
 
 // ═══════════════════════════════════════════════════════════════
-//  🎯  RAYCASTER
-//  ─────────────────────────────────────────────────────────────
-//  MATEMÁTICA:
-//  1. setFromCamera(NDC(0,0), camera) reconstruye el rayo desde
-//     el centro de la pantalla usando la proyección inversa.
-//  2. intersectObjects() sobre InstancedMesh detecta la instancia
-//     golpeada y rellena hit.instanceId con su índice.
-//  3. hit.object.userData.instances[hit.instanceId] → {x,y,z,type}
-//  4. Para COLOCAR: nuevoBloque = bloqueGolpeado + round(normal)
+//  🎯  RAYCASTER Y HIGHLIGHT
 // ═══════════════════════════════════════════════════════════════
 
 const raycaster  = new THREE.Raycaster();
 raycaster.far    = CONFIG.MAX_REACH;
 const NDC_CENTER = new THREE.Vector2(0, 0);
 
-// ── Wireframe de selección ───────────────────────────────────────
-//  Geometría base 1×1×1. La escala se ajusta por frame:
-//    • bloque sólido → scale (1.03, 1.03, 1.03)  anti z-fight
-//    • antorcha      → scale (0.22, 0.62, 0.22)  encaja el palo
 const highlightMesh = new THREE.LineSegments(
   new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)),
   new THREE.LineBasicMaterial({ color: 0x000000, linewidth: 1 })
 );
 highlightMesh.visible = false;
 
+// ── Overlay de grietas de minado (CRACK_TEXTURES 0..9) ──────────
+const _crackMat = new THREE.MeshBasicMaterial({
+  map                : CRACK_TEXTURES?.[0] ?? null,
+  transparent        : true,
+  opacity            : 0.85,
+  depthWrite         : false,
+  polygonOffset      : true,
+  polygonOffsetFactor: -2,
+  polygonOffsetUnits : -2,
+});
+const _crackMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(1.008, 1.008, 1.008),
+  _crackMat
+);
+_crackMesh.visible = false;
+_crackMesh.renderOrder = 10;
+
 let targetBlock      = null;
 let targetFaceNormal = null;
+let _lastBlockDist   = Infinity;
+
+// ── Estado de minado progresivo (Supervivencia) ─────────────────
+let _isLeftDown       = false;
+let _miningKey        = null;
+let _miningProgress   = 0;
+let _miningStage      = -1;
+let _miningPartTimer  = 0;
 
 export const getTargetBlock      = () => targetBlock;
 export const getTargetFaceNormal = () => targetFaceNormal;
 
+function _resetMiningState() {
+  _miningKey       = null;
+  _miningProgress  = 0;
+  _miningStage     = -1;
+  _miningPartTimer = 0;
+  _crackMesh.visible = false;
+}
+
+function _stopAllMining() {
+  _isLeftDown = false;
+  setMining(false);
+  _resetMiningState();
+}
+
 // ═══════════════════════════════════════════════════════════════
 //  🔦  updateRaycaster — llamar cada frame
-//  ─────────────────────────────────────────────────────────────
-//  Flujo de detección:
-//    intersectObjects(getBlockMeshes())
-//      └─ hit sobre InstancedMesh (instanceId ≥ 0)
-//           → coordenadas desde userData.instances[instanceId]
-//           → highlight: position.set(bx, by, bz), rot=identity
-//      └─ hit sobre Mesh individual (antorcha)
-//           → coordenadas desde hit.object.userData.blockPos
-//           → highlight: position/quaternion copiados del mesh
 // ═══════════════════════════════════════════════════════════════
 
 export function updateRaycaster(camera, controls) {
+  _camera = camera;
+
   if (!controls.isLocked) {
     highlightMesh.visible = false;
     targetBlock = targetFaceNormal = null;
+    _lastBlockDist = Infinity;
+    _stopAllMining();
     return;
   }
 
   raycaster.setFromCamera(NDC_CENTER, camera);
   const hits = raycaster.intersectObjects(getBlockMeshes());
 
-  // ── Derivar coordenadas de bloque desde punto de impacto ──────────
-  //  Los chunk meshes son THREE.Mesh con BufferGeometry (fase 5).
-  //  No tienen instanceId; las coordenadas se calculan como:
-  //    bCoord = round(hit.point[axis] - hit.face.normal[axis] × 0.5)
-  //  Desplazar el punto de impacto 0.5 unidades hacia el interior
-  //  del bloque a lo largo de la normal y redondear al entero más
-  //  cercano da exactamente la coordenada del bloque golpeado.
   function _hitToBlockCoords(h) {
     const nx = h.face.normal.x, ny = h.face.normal.y, nz = h.face.normal.z;
     return {
@@ -119,13 +144,12 @@ export function updateRaycaster(camera, controls) {
   let validHit = null;
   for (const h of hits) {
     if (h.object.userData.isChunkMesh) {
-      // Chunk mesh (fase 5): derivar tipo desde blockMap
       const { x, y, z } = _hitToBlockCoords(h);
-      if (getBlockType(x, y, z) === 'water') continue;
+      const bType = getBlockType(x, y, z);
+      if (bType === 'water' || bType === 'lava') continue;
     } else if (h.instanceId !== undefined && h.object.userData.instances) {
-      // Compatibilidad InstancedMesh (torches ya no usan esto, pero por seguridad)
       const inst = h.object.userData.instances[h.instanceId];
-      if (inst && inst.type === 'water') continue;
+      if (inst && (inst.type === 'water' || inst.type === 'lava')) continue;
     }
     validHit = h;
     break;
@@ -133,35 +157,31 @@ export function updateRaycaster(camera, controls) {
 
   if (!validHit) {
     targetBlock = targetFaceNormal = null;
+    _lastBlockDist = Infinity;
     highlightMesh.visible = false;
+    _resetMiningState();
     return;
   }
 
   const hit = validHit;
+  _lastBlockDist = hit.distance;
 
-  // ── ¿Hit sobre un chunk mesh (BufferGeometry)? ───────────────────
   if (hit.object.userData.isChunkMesh) {
-
     const { x: bx, y: by, z: bz } = _hitToBlockCoords(hit);
 
     targetBlock      = { x: bx, y: by, z: bz };
     targetFaceNormal = hit.face.normal.clone();
 
-    // Highlight: posición exacta en grid, sin rotación, escala 1.03
     highlightMesh.position.set(bx, by, bz);
     highlightMesh.quaternion.set(0, 0, 0, 1);
     highlightMesh.scale.set(1.03, 1.03, 1.03);
     highlightMesh.visible = true;
-
   } else {
-    // ── Hit sobre Mesh individual (antorcha) ───────────────────────
-    //  Las antorchas conservan userData.blockPos, .blockType y la
-    //  posición/rotación real del mesh para el highlight.
+    // Mesh individual (antorcha, plantas, etc.):
+    // BUG FIX: transformar hit.face.normal con hit.object.quaternion a espacio mundo
     targetBlock      = hit.object.userData.blockPos;
-    targetFaceNormal = hit.face.normal.clone();
+    targetFaceNormal = hit.face.normal.clone().applyQuaternion(hit.object.quaternion);
 
-    // Copiar posición y rotación del mesh real de la antorcha para que
-    // el wireframe se incline junto con el palo (≠ block grid position)
     highlightMesh.position.copy(hit.object.position);
     highlightMesh.quaternion.copy(hit.object.quaternion);
 
@@ -173,24 +193,138 @@ export function updateRaycaster(camera, controls) {
 
     highlightMesh.visible = true;
   }
+
+  // Si cambió el bloque apuntado, reiniciar progreso de minado
+  if (targetBlock) {
+    const key = `${targetBlock.x},${targetBlock.y},${targetBlock.z}`;
+    if (_miningKey !== null && _miningKey !== key) {
+      _resetMiningState();
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  ⛏️  updateInteraction — minado progresivo en Supervivencia
+// ═══════════════════════════════════════════════════════════════
+
+const FALLBACK_HARDNESS = {
+  bedrock       : -1,
+  obsidian      : 10.0,
+  stone         : 1.5,
+  cobblestone   : 1.6,
+  coal_ore      : 2.0,
+  iron_ore      : 2.2,
+  gold_ore      : 2.4,
+  diamond_ore   : 3.0,
+  wood          : 1.0,
+  planks        : 1.0,
+  crafting_table: 1.0,
+  dirt          : 0.5,
+  grass         : 0.6,
+  sand          : 0.5,
+  gravel        : 0.6,
+  leaves        : 0.2,
+  glass         : 0.25,
+  tnt           : 0.15,
+  torch         : 0.1,
+  tall_grass    : 0.1,
+  flower_red    : 0.1,
+  flower_yellow : 0.1,
+};
+
+function _getBlockHardness(blockType) {
+  const def = typeof getBlockDef === 'function' ? getBlockDef(blockType) : null;
+  if (def && typeof def.hardness === 'number') {
+    if (def.breakable === false || def.hardness < 0) return -1;
+    return def.hardness;
+  }
+  if (typeof isBreakableBlock === 'function' && !isBreakableBlock(blockType)) {
+    return -1;
+  }
+  if (blockType in FALLBACK_HARDNESS) return FALLBACK_HARDNESS[blockType];
+  return 0.8;
+}
+
+export function updateInteraction(dt) {
+  if (!_controls || !_controls.isLocked || player.isDead) {
+    if (_isLeftDown || _crackMesh.visible) _stopAllMining();
+    return;
+  }
+
+  if (!_isLeftDown || player.gamemode !== 'survival' || !targetBlock) {
+    if (_crackMesh.visible) _resetMiningState();
+    return;
+  }
+
+  const { x, y, z } = targetBlock;
+  const blockType = getBlockType(x, y, z);
+  if (!blockType) {
+    _resetMiningState();
+    return;
+  }
+
+  const hardness = _getBlockHardness(blockType);
+  if (hardness < 0) {
+    // Bloque irrompible (p. ej. bedrock) en supervivencia
+    _resetMiningState();
+    return;
+  }
+
+  const key = `${x},${y},${z}`;
+  if (_miningKey !== key) {
+    _miningKey       = key;
+    _miningProgress  = 0;
+    _miningStage     = -1;
+    _miningPartTimer = 0;
+  }
+
+  const clampedDt = Math.min(dt, 0.05);
+  const effectiveTime = Math.max(0.12, hardness);
+  _miningProgress += clampedDt / effectiveTime;
+
+  // Actualizar textura de grietas (stages 0..9)
+  const stage = Math.min(9, Math.max(0, Math.floor(_miningProgress * 10)));
+  if (stage !== _miningStage) {
+    _miningStage = stage;
+    if (CRACK_TEXTURES && CRACK_TEXTURES[stage]) {
+      _crackMat.map = CRACK_TEXTURES[stage];
+      _crackMat.needsUpdate = true;
+    }
+  }
+  _crackMesh.position.set(x, y, z);
+  _crackMesh.visible = true;
+
+  // Pequeñas partículas de picado periódicas
+  _miningPartTimer += clampedDt;
+  if (_miningPartTimer >= 0.18) {
+    _miningPartTimer = 0;
+    const mat = MATERIALS[blockType];
+    if (mat && _scene) {
+      spawnParticles(_scene, x, y, z, mat, 2);
+    }
+  }
+
+  if (_miningProgress >= 1.0) {
+    destroyBlock();
+    _resetMiningState();
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════
 //  🖱️  ACCIONES DE INTERACCIÓN
 // ═══════════════════════════════════════════════════════════════
 
-// ── Tipos no sólidos ─────────────────────────────────────────────
-//  Los bloques de esta lista tienen geometría menor a 1×1×1,
-//  por lo que su celda no impide colocar un bloque adyacente
-//  aunque el jugador esté cerca.
-const NON_SOLID_TYPES = new Set(['torch']);
+const NON_SOLID_TYPES = new Set([
+  'torch', 'water', 'lava', 'tall_grass', 'flower_red', 'flower_yellow',
+]);
 
-/**
- * Comprueba si un bloque en (bx,by,bz) solaparía con el AABB del jugador.
- * Devuelve false para tipos no sólidos (antorchas).
- */
+const REPLACEABLE_TYPES = new Set([
+  'water', 'lava', 'tall_grass', 'flower_red', 'flower_yellow',
+]);
+
 function wouldOverlapPlayer(bx, by, bz, blockType = 'grass') {
   if (NON_SOLID_TYPES.has(blockType)) return false;
+  if (typeof isSolidBlock === 'function' && !isSolidBlock(blockType)) return false;
 
   const { x: px, y: py, z: pz } = player.position;
   return (
@@ -201,35 +335,38 @@ function wouldOverlapPlayer(bx, by, bz, blockType = 'grass') {
 }
 
 /**
- * Destruye el bloque apuntado (clic izquierdo).
- *
- * AUDIO:
- *   1. Leemos el tipo ANTES de remover (removeBlock borra la entrada del blockMap).
- *   2. Reproducimos el sonido de rotura DESPUÉS de remover para que el
- *      feedback auditivo coincida con el visual (bloque desaparecido).
- *
- * PARTÍCULAS (v0.3.2):
- *   3. Capturamos el material (MATERIALS[blockType]) antes del remove.
- *   4. Llamamos spawnParticles después del remove con el material capturado.
- *      Si el tipo no tiene material (water, edge case) se omite el spawn.
+ * Destruye el bloque apuntado y dispara partículas, sonido y callbacks.
  */
 function destroyBlock() {
   if (!targetBlock) return;
   const { x, y, z } = targetBlock;
 
-  // Capturar tipo Y material ANTES de que removeBlock los elimine del blockMap
   const blockType = getBlockType(x, y, z);
-  const mat       = blockType && MATERIALS[blockType] ? MATERIALS[blockType] : null;
+  if (!blockType) return;
+
+  // En supervivencia no se puede romper bedrock
+  if (player.gamemode === 'survival' && _getBlockHardness(blockType) < 0) {
+    return;
+  }
+
+  const mat = MATERIALS[blockType] ?? null;
+  const def = typeof getBlockDef === 'function' ? getBlockDef(blockType) : null;
+  const dropType = def && 'drop' in def ? def.drop : blockType;
 
   removeBlock(x, y, z);
-  sendBlockUpdate('remove', x, y, z, null, null);  // notificar a otros
+  sendBlockUpdate('remove', x, y, z, null, null);
 
-  // Reproducir sonido de rotura según el tipo de bloque eliminado
-  playBreakSound(blockType);
+  Audio.playBreakSound?.(blockType);
 
-  // Lanzar partículas con el material del bloque roto
   if (mat && _scene) {
     spawnParticles(_scene, x, y, z, mat);
+  }
+
+  // Entregar ítem en supervivencia si hay callback o helper en ui.js
+  if (_callbacks.onBlockBroken) {
+    _callbacks.onBlockBroken(blockType, x, y, z, dropType);
+  } else if (player.gamemode === 'survival' && dropType && typeof UI.giveItem === 'function') {
+    UI.giveItem(dropType, 1);
   }
 
   targetBlock = null;
@@ -237,31 +374,159 @@ function destroyBlock() {
 }
 
 /**
- * Coloca un bloque en la cara adyacente del bloque apuntado (clic derecho).
- * Pasa targetFaceNormal a addBlock para que world.js pueda orientar
- * correctamente las antorchas en pared.
- *
- * AUDIO:
- *   Reproducimos el sonido de colocación con el tipo seleccionado en el
- *   inventario, que es el mismo tipo que addBlock va a crear.
+ * Detona un bloque de TNT en (x, y, z).
+ */
+function _detonateTNT(x, y, z) {
+  removeBlock(x, y, z);
+  sendBlockUpdate('remove', x, y, z, null, null);
+
+  if (typeof World.explodeAt === 'function') {
+    World.explodeAt(x, y, z, 4);
+  } else {
+    // Fallback local si world.js no expone explodeAt
+    const r = 3;
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dz = -r; dz <= r; dz++) {
+          if (dx * dx + dy * dy + dz * dz > r * r) continue;
+          const bx = x + dx, by = y + dy, bz = z + dz;
+          const bt = getBlockType(bx, by, bz);
+          if (!bt || _getBlockHardness(bt) < 0) continue;
+          removeBlock(bx, by, bz, { rebuild: true });
+          sendBlockUpdate('remove', bx, by, bz, null, null);
+        }
+      }
+    }
+  }
+
+  if (_scene) {
+    spawnExplosionParticles(_scene, x, y, z);
+  }
+
+  if (typeof Audio.playExplosionSound === 'function') {
+    Audio.playExplosionSound();
+  } else {
+    Audio.playBreakSound?.('stone');
+  }
+
+  // Daño por proximidad al jugador en supervivencia
+  const distToPlayer = Math.hypot(
+    player.position.x - x,
+    (player.position.y + 0.9) - y,
+    player.position.z - z
+  );
+  if (distToPlayer < 5.5) {
+    const dmg = Math.max(1, Math.round((1 - distToPlayer / 5.5) * 14));
+    damagePlayer(dmg, 'explosion');
+  }
+
+  targetBlock = null;
+  highlightMesh.visible = false;
+}
+
+/**
+ * Coloca un bloque en la cara adyacente o interactúa con Crafting Table / TNT.
  */
 function placeBlock() {
   if (!targetBlock || !targetFaceNormal) return;
+
+  const targetType = getBlockType(targetBlock.x, targetBlock.y, targetBlock.z);
+
+  // Interacciones especiales con clic derecho (si no está agachado)
+  if (!player.isSneaking) {
+    if (targetType === 'crafting_table') {
+      _callbacks.onOpenCrafting?.(targetBlock);
+      return;
+    }
+    if (targetType === 'tnt') {
+      _detonateTNT(targetBlock.x, targetBlock.y, targetBlock.z);
+      return;
+    }
+  }
+
+  // BUG FIX: Guardia cuando la mano está vacía / slot null
+  const selectedType = UI.getCurrentBlockType?.();
+  if (!selectedType) return;
 
   const nx = targetBlock.x + Math.round(targetFaceNormal.x);
   const ny = targetBlock.y + Math.round(targetFaceNormal.y);
   const nz = targetBlock.z + Math.round(targetFaceNormal.z);
 
-  const selectedType = getCurrentBlockType();
-
-  if (hasBlock(nx, ny, nz) && getBlockType(nx, ny, nz) !== 'water') return;
+  const existing = getBlockType(nx, ny, nz);
+  if (hasBlock(nx, ny, nz) && !REPLACEABLE_TYPES.has(existing)) return;
   if (wouldOverlapPlayer(nx, ny, nz, selectedType)) return;
 
   addBlock(nx, ny, nz, selectedType, targetFaceNormal);
-  sendBlockUpdate('add', nx, ny, nz, selectedType, targetFaceNormal);  // notificar a otros
+  sendBlockUpdate('add', nx, ny, nz, selectedType, targetFaceNormal);
 
-  // Reproducir sonido de colocación con el tipo del bloque recién puesto
-  playPlaceSound(selectedType);
+  Audio.playPlaceSound?.(selectedType);
+
+  if (_callbacks.onBlockPlaced) {
+    _callbacks.onBlockPlaced(selectedType, nx, ny, nz);
+  } else if (player.gamemode === 'survival' && typeof UI.consumeCurrentItem === 'function') {
+    UI.consumeCurrentItem();
+  }
+}
+
+/**
+ * Pick Block (botón central del ratón): selecciona el tipo del bloque apuntado.
+ */
+function pickBlock() {
+  if (!targetBlock) return;
+  const blockType = getBlockType(targetBlock.x, targetBlock.y, targetBlock.z);
+  if (!blockType) return;
+
+  if (_callbacks.onPickBlock) {
+    _callbacks.onPickBlock(blockType);
+  } else if (typeof UI.selectBlockType === 'function') {
+    UI.selectBlockType(blockType);
+  }
+}
+
+const _kbDir = new THREE.Vector3();
+
+/**
+ * Comprueba si el clic izquierdo impactó a un mob antes que a un bloque.
+ * Devuelve true si se golpeó un mob.
+ */
+function _tryAttackMob() {
+  if (!_camera) return false;
+  const mobMeshes = getMobMeshes();
+  if (!mobMeshes || mobMeshes.length === 0) return false;
+
+  raycaster.setFromCamera(NDC_CENTER, _camera);
+  const mobHits = raycaster.intersectObjects(mobMeshes, false);
+  if (mobHits.length === 0) return false;
+
+  const firstHit = mobHits[0];
+  // No golpear a través de una pared
+  if (firstHit.distance > _lastBlockDist) return false;
+
+  let obj = firstHit.object;
+  let mobId = null;
+  while (obj) {
+    if (obj.userData && obj.userData.mobId !== undefined) {
+      mobId = obj.userData.mobId;
+      break;
+    }
+    obj = obj.parent;
+  }
+  if (mobId === null) return false;
+
+  _camera.getWorldDirection(_kbDir);
+  _kbDir.y = 0;
+  if (_kbDir.lengthSq() > 0.0001) _kbDir.normalize();
+
+  const damage = player.gamemode === 'creative' ? 6 : 4;
+  const result = hitMob(mobId, _kbDir, damage);
+  if (result) {
+    _callbacks.onHitMob?.(mobId, result);
+    if (result.killed && result.drop && player.gamemode === 'survival' && typeof UI.giveItem === 'function') {
+      UI.giveItem(result.drop, 1);
+    }
+    return true;
+  }
+  return false;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -269,20 +534,46 @@ function placeBlock() {
 // ═══════════════════════════════════════════════════════════════
 
 export function initInteraction(scene, controls) {
-  // Guardar referencia a escena para spawnParticles en destroyBlock
-  _scene = scene;
+  _scene    = scene;
+  _controls = controls;
 
   scene.add(highlightMesh);
+  scene.add(_crackMesh);
+
+  controls.addEventListener('unlock', _stopAllMining);
+  window.addEventListener('blur', _stopAllMining);
 
   document.addEventListener('mousedown', (e) => {
-    if (!controls.isLocked) return;
+    if (!controls.isLocked || player.isDead) return;
     e.preventDefault();
-    if (e.button === 0) { destroyBlock(); triggerPunch(); sendPunchAction(); setMining(true); }
-    if (e.button === 2) { placeBlock();   triggerPunch(); sendPunchAction(); }
+
+    if (e.button === 0) {
+      triggerPunch();
+      sendPunchAction();
+
+      // Prioridad: atacar mob si está en el rango y frente a bloques
+      if (_tryAttackMob()) return;
+
+      _isLeftDown = true;
+      setMining(true);
+
+      // En Creativo, rotura instantánea; en Supervivencia, minado progresivo en updateInteraction()
+      if (player.gamemode === 'creative') {
+        destroyBlock();
+      }
+    } else if (e.button === 1) {
+      pickBlock();
+    } else if (e.button === 2) {
+      placeBlock();
+      triggerPunch();
+      sendPunchAction();
+    }
   });
 
   document.addEventListener('mouseup', (e) => {
-    if (e.button === 0) setMining(false);
+    if (e.button === 0) {
+      _stopAllMining();
+    }
   });
 
   document.addEventListener('contextmenu', (e) => e.preventDefault());

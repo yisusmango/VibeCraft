@@ -201,6 +201,122 @@ const UV_ARML = mcFaceUVs(32, 48, 3, 4, 12);   // brazo izq (segunda capa)  @ (3
 //    { head, body, armR, armL, legR, legL }
 // ═══════════════════════════════════════════════════════════════
 
+let _defaultSteveTex = null;
+
+function _getDefaultSteveTexture() {
+  if (_defaultSteveTex) return _defaultSteveTex;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = T;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  const fill = (x, y, w, h, color) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(x, y, w, h);
+  };
+
+  // Classic Minecraft Steve palette
+  const SKIN_1 = '#c6906b';
+  const SKIN_2 = '#b8825d';
+  const SKIN_3 = '#d19b75';
+  const HAIR_1 = '#3b2614';
+  const HAIR_2 = '#2e1d0f';
+  const HAIR_3 = '#4a311b';
+  const SHIRT_1 = '#00a8a8';
+  const SHIRT_2 = '#009494';
+  const SHIRT_3 = '#0bb8b8';
+  const PANTS_1 = '#36418f';
+  const PANTS_2 = '#2d377a';
+  const SHOE_1  = '#525252';
+  const SHOE_2  = '#3b3b3b';
+
+  // Deterministic subtle pixel variation
+  const texRect = (x0, y0, w, h, palette) => {
+    for (let y = y0; y < y0 + h; y++) {
+      for (let x = x0; x < x0 + w; x++) {
+        const idx = ((x * 37 + y * 73 + x * y * 13) >>> 0) % palette.length;
+        fill(x, y, 1, 1, palette[idx]);
+      }
+    }
+  };
+
+  // ── HEAD (0, 0, 8×8×8) ────────────────────────────────────────
+  // Top (8,0,8,8): hair
+  texRect(8, 0, 8, 8, [HAIR_1, HAIR_2, HAIR_3]);
+  // Bottom (16,0,8,8): chin skin
+  texRect(16, 0, 8, 8, [SKIN_1, SKIN_2]);
+  // Right side (0,8,8,8) & Left side (16,8,8,8): hair + skin face side
+  texRect(0, 8, 8, 8, [SKIN_1, SKIN_2, SKIN_3]);
+  texRect(0, 8, 8, 2, [HAIR_1, HAIR_2, HAIR_3]);
+  texRect(0, 10, 3, 4, [HAIR_1, HAIR_2]);
+  texRect(16, 8, 8, 8, [SKIN_1, SKIN_2, SKIN_3]);
+  texRect(16, 8, 8, 2, [HAIR_1, HAIR_2, HAIR_3]);
+  texRect(21, 10, 3, 4, [HAIR_1, HAIR_2]);
+  // Back (24,8,8,8): hair + neck
+  texRect(24, 8, 8, 7, [HAIR_1, HAIR_2, HAIR_3]);
+  texRect(24, 15, 8, 1, [SKIN_2]);
+  // Front face (8,8,8,8)
+  texRect(8, 8, 8, 8, [SKIN_1, SKIN_3, SKIN_2]);
+  // Hairline & sideburns
+  texRect(8, 8, 8, 2, [HAIR_1, HAIR_2, HAIR_3]);
+  fill(8, 10, 1, 1, HAIR_1);
+  fill(15, 10, 1, 1, HAIR_1);
+  // Eyes (white sclera + indigo iris)
+  fill(9, 12, 1, 1, '#ffffff');
+  fill(10, 12, 1, 1, '#3b4aa8');
+  fill(13, 12, 1, 1, '#3b4aa8');
+  fill(14, 12, 1, 1, '#ffffff');
+  // Nose
+  fill(11, 13, 2, 1, '#a66f4d');
+  // Classic Steve goatee / smile
+  fill(10, 14, 4, 1, '#6e452b');
+  fill(10, 15, 1, 1, '#6e452b');
+  fill(13, 15, 1, 1, '#6e452b');
+  fill(11, 15, 2, 1, '#9e6847');
+
+  // ── BODY (16, 16, 8×4×12) ─────────────────────────────────────
+  texRect(20, 16, 8, 4, [SHIRT_1, SHIRT_2, SHIRT_3]); // top
+  texRect(28, 16, 8, 4, [PANTS_1, PANTS_2]);           // bottom
+  texRect(16, 20, 24, 12, [SHIRT_1, SHIRT_2, SHIRT_3]); // all 4 sides
+  // V-neck collar on front (20,20,8,12)
+  fill(22, 20, 4, 1, SKIN_1);
+  fill(23, 21, 2, 1, SKIN_2);
+  // Subtle shirt shadow at waist
+  fill(16, 31, 24, 1, '#007d7d');
+
+  // ── LEGS: Right (0, 16) & Left (16, 48) ───────────────────────
+  const drawLeg = (ox, oy) => {
+    texRect(ox + 4, oy, 4, 4, [PANTS_1, PANTS_2]);       // top
+    texRect(ox + 8, oy, 4, 4, [SHOE_2]);                 // sole
+    texRect(ox, oy + 4, 16, 10, [PANTS_1, PANTS_2]);     // jeans
+    texRect(ox, oy + 14, 16, 2, [SHOE_1, SHOE_2]);       // shoes
+  };
+  drawLeg(0, 16);
+  drawLeg(16, 48);
+
+  // ── ARMS: Right (40, 16) & Left (32, 48) ──────────────────────
+  const drawArm = (ox, oy) => {
+    texRect(ox + 4, oy, 4, 4, [SHIRT_1, SHIRT_2]);          // shoulder top
+    texRect(ox + 8, oy, 4, 4, [SKIN_2, SKIN_1]);            // hand bottom
+    texRect(ox, oy + 4, 16, 4, [SHIRT_1, SHIRT_2, SHIRT_3]); // short sleeve
+    fill(ox, oy + 8, 16, 1, '#007d7d');                      // sleeve cuff shadow
+    texRect(ox, oy + 9, 16, 7, [SKIN_1, SKIN_2, SKIN_3]);   // forearm & hand
+  };
+  drawArm(40, 16);
+  drawArm(32, 48);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  if ('SRGBColorSpace' in THREE) {
+    tex.colorSpace = THREE.SRGBColorSpace;
+  }
+  tex.needsUpdate = true;
+  _defaultSteveTex = tex;
+  return tex;
+}
+
 export function createPlayerModel(skinSource) {
 
   // ── Material ──────────────────────────────────────────────────
@@ -212,7 +328,7 @@ export function createPlayerModel(skinSource) {
     tex.colorSpace = THREE.SRGBColorSpace;
     mat = new THREE.MeshLambertMaterial({ map: tex, transparent: false });
   } else {
-    mat = new THREE.MeshLambertMaterial({ color: 0x2e7d32 });  // verde fallback
+    mat = new THREE.MeshLambertMaterial({ map: _getDefaultSteveTexture(), transparent: false });
   }
 
   // ── Grupo raíz ────────────────────────────────────────────────
